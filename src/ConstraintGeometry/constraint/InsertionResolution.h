@@ -3,6 +3,7 @@
 #include <ConstraintGeometry/BaseConstraint.h>
 #include <ConstraintGeometry/directions/BindDirection.h>
 #include <sofa/core/behavior/ConstraintResolution.h>
+#include <sofa/helper/logging/Messaging.h>
 
 #include <array>
 #include <cmath>
@@ -17,7 +18,7 @@ public:
     InsertionConstraintResolution(SReal frictionCoeff, double maxf1 = std::numeric_limits<double>::max(),
                                   double maxf2 = std::numeric_limits<double>::max(),
                                   double maxf3 = std::numeric_limits<double>::max(), double comp1 = 0.0,
-                                  double comp2 = 0.0, double comp3 = 0.0)
+                                  double comp2 = 0.0, double comp3 = 0.0, bool scaleComplianceMatrix = false)
         : sofa::core::behavior::ConstraintResolution(3) {
         m_maxForce[0] = maxf1;
         m_maxForce[1] = maxf2;
@@ -28,6 +29,7 @@ public:
         m_compliance[2] = comp3;
 
         m_frictionCoeff = frictionCoeff;
+        m_scaleComplianceMatrix = scaleComplianceMatrix;
     }
 
     virtual void init(int line, double** w, double* /*force*/) override {
@@ -40,7 +42,23 @@ public:
             }
         }
 
-        if (!sofa::type::invertMatrix(invW, temp)) {
+        bool inverted = sofa::type::invertMatrix(invW, temp);
+
+        // invertMatrix rejects the inversion if |det| < machine-eps, even when the matrix is well conditioned but
+        // small (|det| depends on the scale of the problem): scale it before the inversion, then scale it back.
+        if (!inverted && m_scaleComplianceMatrix) {
+            const double s = (std::abs(temp[0][0]) + std::abs(temp[1][1]) + std::abs(temp[2][2])) / 3.0;
+            if (s > 0.0) {
+                const double invS = 1.0 / s;
+                inverted = sofa::type::invertMatrix(invW, temp * invS);
+                invW *= invS;
+            }
+        }
+
+        if (!inverted) {
+            msg_warning("InsertionConstraintResolution")
+                << "Failed to invert the compliance matrix of the constraint at line " << line
+                << ", falling back to its diagonal. If not already done, try the Data scaleComplianceMatrix";
             // Fallback to a diagonal approximation if the compliance matrix is singular.
             invW = sofa::type::Mat<3, 3, double>();
             for (unsigned i = 0; i < 3; i++) {
@@ -95,6 +113,7 @@ public:
     double m_compliance[3];
     sofa::type::Mat<3, 3, double> invW;
     SReal m_frictionCoeff;
+    bool m_scaleComplianceMatrix;
 };
 
 }  // namespace constraintgeometry

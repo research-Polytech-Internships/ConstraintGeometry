@@ -8,7 +8,7 @@
 #include <ConstraintGeometry/config.h>
 #include <ConstraintGeometry/operations/ConstraintProximityOperation.h>
 
-namespace sofa ::constraintgeometry {
+namespace sofa::constraintgeometry {
 
 /*!
  * \brief The BaseConstraint abstract class is the implementation of sofa's abstract BaseConstraint

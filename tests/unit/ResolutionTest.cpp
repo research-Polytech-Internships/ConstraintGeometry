@@ -89,7 +89,8 @@ TEST(ResolutionTest, UnilateralFrictionClampsTangentialForcesSymmetrically) {
 }
 
 TEST(ResolutionTest, UnilateralFrictionConeBoundsTheNormOfTheTangentialForce) {
-    // same data as the pyramid test: the pyramid keeps (0.5, -0.5), norm 0.707 > mu * fn = 0.5; the cone scales it to 0.5
+    // same data as the pyramid test: the pyramid keeps (0.5, -0.5), norm 0.707 > mu * fn = 0.5; the cone scales it to
+    // 0.5
     UnilateralFrictionResolution resolution(0.5, std::numeric_limits<double>::max(), std::numeric_limits<double>::max(),
                                             std::numeric_limits<double>::max(), true);
 

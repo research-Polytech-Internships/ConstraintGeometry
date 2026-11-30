@@ -11,15 +11,15 @@ class BaseNormalHandler;
 class SOFA_CONSTRAINTGEOMETRY_API ConstraintProximityOperation
     : public collisionalgorithm::Operations::GenericOperation2<ConstraintProximityOperation,  // operation type
                                                                ConstraintProximity::SPtr,     // default return
-                                                               BaseNormalHandler *,
+                                                               BaseNormalHandler*,
                                                                collisionalgorithm::BaseProximity::SPtr  // parameters
                                                                > {
 public:
-    ConstraintProximity::SPtr defaultFunc(BaseNormalHandler *, collisionalgorithm::BaseProximity::SPtr) const override {
+    ConstraintProximity::SPtr defaultFunc(BaseNormalHandler*, collisionalgorithm::BaseProximity::SPtr) const override {
         return NULL;
     }
 
-    void notFound(const std::type_info &id1, const std::type_info &id2) const override {
+    void notFound(const std::type_info& id1, const std::type_info& id2) const override {
         std::cerr << "ConstraintProximityOperation has no registered function for type "
                   << sofa::helper::NameDecoder::decodeFullName(id1) << "-"
                   << sofa::helper::NameDecoder::decodeFullName(id2) << std::endl;

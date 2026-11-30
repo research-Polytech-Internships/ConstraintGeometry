@@ -85,7 +85,8 @@ public:
             return new UnilateralConstraintResolution(d_maxforce0.getValue());
         else if (cst->size() == 3)
             return new UnilateralFrictionResolution(d_friction.getValue(), d_maxforce0.getValue(),
-                                                    d_maxforce1.getValue(), d_maxforce2.getValue(), d_frictionCone.getValue());
+                                                    d_maxforce1.getValue(), d_maxforce2.getValue(),
+                                                    d_frictionCone.getValue());
         std::cerr << "Error the size of the constraint is not correct in ConstraintUnilateral size=" << cst->size()
                   << std::endl;
         return NULL;

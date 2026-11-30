@@ -2,6 +2,7 @@
 
 #include <CollisionAlgorithm/geometry/EdgeGeometry.h>
 #include <CollisionAlgorithm/proximity/EdgeProximity.h>
+#include <CollisionAlgorithm/proximity/HermiteEdgeProximity.h>
 #include <ConstraintGeometry/BaseNormalHandler.h>
 #include <ConstraintGeometry/ConstraintProximity.h>
 
@@ -55,6 +56,14 @@ inline type::Vec3 EdgeNormalHandler::getNormal<collisionalgorithm::EdgeProximity
     if (direction.norm() <= std::numeric_limits<double>::epsilon()) return type::Vec3();
 
     return direction.normalized();
+}
+
+/// Unit tangent of the Hermite curve at the proximity (a sliding direction along a curved guide)
+template <>
+inline type::Vec3 EdgeNormalHandler::getNormal<collisionalgorithm::HermiteEdgeProximity>(
+    const collisionalgorithm::HermiteEdgeProximity::SPtr& prox) {
+    if (prox == nullptr || prox->element() == nullptr) return type::Vec3();
+    return prox->getTangent();
 }
 
 }  // namespace sofa::constraintgeometry

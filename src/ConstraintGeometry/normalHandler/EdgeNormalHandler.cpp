@@ -13,4 +13,8 @@ void registerEdgeNormalHandler(sofa::core::ObjectFactory* factory) {
 int edge_reg = ConstraintProximityOperation::register_func<EdgeNormalHandler, collisionalgorithm::EdgeProximity>(
     &EdgeNormalHandler::buildCstProximity<collisionalgorithm::EdgeProximity>);
 
+int edge_hermite_reg =
+    ConstraintProximityOperation::register_func<EdgeNormalHandler, collisionalgorithm::HermiteEdgeProximity>(
+        &EdgeNormalHandler::buildCstProximity<collisionalgorithm::HermiteEdgeProximity>);
+
 }  // namespace sofa::constraintgeometry

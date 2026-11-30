@@ -8,14 +8,15 @@ namespace sofa::constraintgeometry {
 /*!
  * \brief The TransverseDirection class
  * Two directions orthogonal to the axis given by a normal handler (for instance the EdgeNormalHandler of a guide, whose
- * "normal" is the direction of the edge).  With a ConstraintBilateral it keeps a point on the axis and lets it slide along it,
- * with two lines of constraint instead of the three of ConstraintInsertion.
+ * "normal" is the direction of the edge).  With a ConstraintBilateral it keeps a point on the axis and lets it slide
+ * along it, with two lines of constraint instead of the three of ConstraintInsertion.
  */
 class TransverseDirection : public ConstraintDirection {
 public:
     SOFA_CLASS(TransverseDirection, ConstraintDirection);
 
-    core::objectmodel::SingleLink<TransverseDirection, BaseNormalHandler, BaseLink::FLAG_STRONGLINK | BaseLink::FLAG_STOREPATH>
+    core::objectmodel::SingleLink<TransverseDirection, BaseNormalHandler,
+                                  BaseLink::FLAG_STRONGLINK | BaseLink::FLAG_STOREPATH>
         l_handler;
     Data<bool> d_useFirst;
 

@@ -117,3 +117,6 @@ Topics covered:
 - Constraint building process
 - Needle insertion complete example
 - Performance optimization strategies
+
+## Acknowledgments
+This project builds upon the original repository from [ICube Laboratory, University of Strasbourg](https://icube.unistra.fr/en/) and extends it with custom constraints specifically designed for needle insertion simulations.
