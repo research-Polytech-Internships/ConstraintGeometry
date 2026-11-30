@@ -22,7 +22,8 @@ on:
 jobs:
   style-check:
     name: Check code style
-    runs-on: ubuntu-latest
+    # Pinned: clang-format-14 is not packaged for the Ubuntu 26.04 image behind ubuntu-latest
+    runs-on: ubuntu-24.04
     steps:
       - name: Checkout repository
         uses: actions/checkout@v4
@@ -94,7 +95,7 @@ jobs:
         uses: actions/checkout@v4
         with:
           path: deps/CollisionAlgorithm
-          repository:  InfinyTech3D/CollisionAlgorithm
+          repository: research-Polytech-Internships/CollisionAlgorithm
 
       - name: Build and install CollisionAlgorithm
         shell: bash
