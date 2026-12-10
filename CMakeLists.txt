@@ -26,7 +26,9 @@ set(HEADER_FILES
         ${CONSTRAINTGEOMETRY_SRC}/InternalConstraint.h
 
         ${CONSTRAINTGEOMETRY_SRC}/constraint/BilateralResolution.h
+        ${CONSTRAINTGEOMETRY_SRC}/constraint/ClearanceResolution.h
         ${CONSTRAINTGEOMETRY_SRC}/constraint/ConstraintBilateral.h
+        ${CONSTRAINTGEOMETRY_SRC}/constraint/ConstraintClearance.h
         ${CONSTRAINTGEOMETRY_SRC}/constraint/ConstraintInsertion.h
         ${CONSTRAINTGEOMETRY_SRC}/constraint/ConstraintUnilateral.h
         ${CONSTRAINTGEOMETRY_SRC}/constraint/InsertionResolution.h
