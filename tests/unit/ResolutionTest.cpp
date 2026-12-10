@@ -2,6 +2,7 @@
 #include <ConstraintGeometry/constraint/ClearanceResolution.h>
 #include <ConstraintGeometry/constraint/InsertionResolution.h>
 #include <ConstraintGeometry/constraint/UnilateralResolution.h>
+#include <ConstraintGeometry/forcefield/BarrierFunction.h>
 #include <gtest/gtest.h>
 
 #include <cmath>
@@ -289,4 +290,28 @@ TEST(ResolutionTest, FrictionIgnoresAnAxisThatCannotMove) {
     solveFriction(0.1, 0.5, w, free, force, offset);
     expectFinite(force, 3);
     EXPECT_DOUBLE_EQ(force[2], 0.0);
+}
+
+TEST(BarrierFunctionTest, ZeroBeyondTheActivationDistanceAndGrowingTowardsTheWall) {
+    for (const double s : {0.05, 0.06, 1.0}) EXPECT_DOUBLE_EQ(clampedLogBarrier(s, 0.05, 0.005).value, 0.0);
+    double previous = 0.0;
+    for (const double s : {0.04, 0.02, 0.006, 0.001, 0.0, -0.02}) {
+        const BarrierValue b = clampedLogBarrier(s, 0.05, 0.005);
+        EXPECT_GT(b.value, previous) << "gap " << s;
+        EXPECT_LT(b.first, 0.0) << "gap " << s;
+        EXPECT_GT(b.second, 0.0) << "gap " << s;
+        previous = b.value;
+    }
+}
+
+TEST(BarrierFunctionTest, DerivativesMatchFiniteDifferencesOnBothSidesOfTheFloor) {
+    const double dhat = 0.05, floor = 0.005, h = 1e-7;
+    for (const double s : {0.049, 0.03, 0.0100, 0.0051, 0.0049, 0.001, -0.01}) {
+        const BarrierValue b = clampedLogBarrier(s, dhat, floor);
+        const BarrierValue before = clampedLogBarrier(s - h, dhat, floor),
+                           after = clampedLogBarrier(s + h, dhat, floor);
+        EXPECT_NEAR(b.first, (after.value - before.value) / (2 * h), 1e-5 * (1.0 + std::fabs(b.first))) << "gap " << s;
+        EXPECT_NEAR(b.second, (after.first - before.first) / (2 * h), 1e-4 * (1.0 + std::fabs(b.second)))
+            << "gap " << s;
+    }
 }

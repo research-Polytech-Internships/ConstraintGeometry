@@ -9,6 +9,8 @@ set(UNIT_TEST_SOURCES
     ConstraintProximityTest.cpp
     ResolutionTest.cpp
     InternalConstraintTest.cpp
+    BarrierClearanceTest.cpp
+    IncrementalPotentialSchemeTest.cpp
 )
 
 foreach(test_file ${UNIT_TEST_SOURCES})
@@ -21,6 +23,12 @@ foreach(test_file ${UNIT_TEST_SOURCES})
 
     add_executable(${test_target} ${test_file})
     target_link_libraries(${test_target} Sofa.Testing Sofa.Component.StateContainer ConstraintGeometry)
+
+    # A test that reaches the components through headers only may use no symbol of the plugin library. With --as-needed
+    # (the default on Ubuntu) the linker then drops the dependency.
+    if(CMAKE_SYSTEM_NAME STREQUAL "Linux")
+        target_link_options(${test_target} PRIVATE "LINKER:--no-as-needed")
+    endif()
 
     # sofa-framework/ci runs the unit tests found in <build_dir>/bin.
     set_target_properties(${test_target} PROPERTIES

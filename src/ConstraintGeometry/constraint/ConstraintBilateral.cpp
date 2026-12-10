@@ -1,14 +1,28 @@
 #include <ConstraintGeometry/constraint/ConstraintBilateral.h>
 #include <ConstraintGeometry/constraint/ConstraintClearance.h>
+#include <ConstraintGeometry/forcefield/BarrierClearanceForceField.h>
+#include <ConstraintGeometry/solver/IncrementalPotentialIntegrationScheme.h>
 #include <sofa/core/ObjectFactory.h>
 
 namespace sofa::constraintgeometry {
-// registered here: ConstraintClearance is header-only and needs no source file of its own
+// registered here: ConstraintClearance, the barrier and the scheme are header-only and need no source file of their own
 void registerConstraintClearance(sofa::core::ObjectFactory* factory) {
     factory->registerObjects(
         sofa::core::ObjectRegistrationData(
             "Keeps a point within a given distance of an axis (rod inside a tube with radial play)")
             .add<ConstraintClearance>());
+}
+
+void registerBarrierClearanceForceField(sofa::core::ObjectFactory* factory) {
+    factory->registerObjects(sofa::core::ObjectRegistrationData(
+                                 "Keeps a point within a given distance of an axis with the barrier energy of IPC")
+                                 .add<BarrierClearanceForceField>());
+}
+
+void registerIncrementalPotentialIntegrationScheme(sofa::core::ObjectFactory* factory) {
+    factory->registerObjects(
+        sofa::core::ObjectRegistrationData("Implicit Euler step solved as in IPC: Newton, step filter and line search")
+            .add<IncrementalPotentialIntegrationScheme>());
 }
 
 void registerConstraintBilateral(sofa::core::ObjectFactory* factory) {

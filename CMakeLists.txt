@@ -48,6 +48,12 @@ set(HEADER_FILES
         ${CONSTRAINTGEOMETRY_SRC}/normalHandler/VectorPointNormalHandler.h
 
         ${CONSTRAINTGEOMETRY_SRC}/operations/ConstraintProximityOperation.h
+
+        ${CONSTRAINTGEOMETRY_SRC}/forcefield/BarrierClearanceForceField.h
+        ${CONSTRAINTGEOMETRY_SRC}/forcefield/BarrierFunction.h
+
+        ${CONSTRAINTGEOMETRY_SRC}/solver/BaseStepLimiter.h
+        ${CONSTRAINTGEOMETRY_SRC}/solver/IncrementalPotentialIntegrationScheme.h
 )
 set(SOURCE_FILES
     ${CONSTRAINTGEOMETRY_SRC}/initConstraintGeometry.cpp

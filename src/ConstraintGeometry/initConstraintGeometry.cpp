@@ -15,6 +15,8 @@ namespace sofa::constraintgeometry {
 extern void registerConstraintUnilateral(sofa::core::ObjectFactory* factory);
 extern void registerConstraintBilateral(sofa::core::ObjectFactory* factory);
 extern void registerConstraintClearance(sofa::core::ObjectFactory* factory);
+extern void registerBarrierClearanceForceField(sofa::core::ObjectFactory* factory);
+extern void registerIncrementalPotentialIntegrationScheme(sofa::core::ObjectFactory* factory);
 extern void registerConstraintInsertion(sofa::core::ObjectFactory* factory);
 
 // Constraint Directions
@@ -84,6 +86,8 @@ void registerObjects(sofa::core::ObjectFactory* factory) {
     registerConstraintUnilateral(factory);
     registerConstraintBilateral(factory);
     registerConstraintClearance(factory);
+    registerBarrierClearanceForceField(factory);
+    registerIncrementalPotentialIntegrationScheme(factory);
     registerConstraintInsertion(factory);
 
     // Constraint Directions
