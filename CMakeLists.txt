@@ -30,6 +30,7 @@ set(HEADER_FILES
         ${CONSTRAINTGEOMETRY_SRC}/constraint/ConstraintBilateral.h
         ${CONSTRAINTGEOMETRY_SRC}/constraint/ConstraintClearance.h
         ${CONSTRAINTGEOMETRY_SRC}/constraint/ConstraintInsertion.h
+        ${CONSTRAINTGEOMETRY_SRC}/constraint/ConstraintSweptSphere.h
         ${CONSTRAINTGEOMETRY_SRC}/constraint/ConstraintUnilateral.h
         ${CONSTRAINTGEOMETRY_SRC}/constraint/InsertionResolution.h
         ${CONSTRAINTGEOMETRY_SRC}/constraint/UnilateralResolution.h
