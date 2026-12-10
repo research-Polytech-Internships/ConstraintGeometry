@@ -135,6 +135,21 @@ root.addObject("ConstraintInsertion",
 - Cable/catheter tracking
 - Sliding contact with lateral coupling
 
+## Components for rods and tubes
+
+All options are off by default.  Unit tests are in `../tests/unit`.
+
+| Component | Role | Main Data |
+|---|---|---|
+| `TransverseDirection` | two directions orthogonal to the axis given by a normal handler: with `ConstraintBilateral`, a point stays on an axis and slides | `handler`, `useFirst` |
+| `ConstraintClearance` | keeps a point within a distance of an axis (rod in a tube): the two transverse lines are solved together, as a disk; optional axial Coulomb friction | `clearance`, `directions`, `mu` (0: none; > 0 adds a third line on the axis) |
+| `ConstraintSweptSphere`, `ConstraintSweptClearance` | `ConstraintUnilateral` / `ConstraintClearance` whose thickness is read from `RadiusProfile` | `surfaceContact` (friction at the surface) |
+| `BarrierClearanceForceField` | the same play with the barrier energy of IPC, no constraint solver; matrix-free CG is needed when both bodies are mapped | `clearance`, `dhat`, `kappa`, `floor`; friction: `friction`, `frictionEps`, `frictionLag`; outputs `minGap`, `numActive`, `axialForce`, `numSliding` |
+| `IncrementalPotentialIntegrationScheme` | implicit Euler step solved as in IPC (Newton, step filter, line search); animation loop `DefaultAnimationLoop` | `maxIterations`, `maxLineSearch`, `tolerance`, `keptGap` |
+
+Friction normal force: with the IPC scheme use `frictionLag = true` (normal force of the start of the step); for the static barrier at large steps keep `false`.
+A displacement imposed by writing positions before the step is not filtered and is not in the step velocity: avoid stiffness-proportional Rayleigh damping there.
+
 ## Constraint Directions
 
 ### Direction Components

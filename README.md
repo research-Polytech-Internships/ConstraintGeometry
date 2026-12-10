@@ -63,6 +63,25 @@ root.addObject("ConstraintUnilateral",
 
 **For complete usage guide with patterns and examples, see [doc/QUICK_REFERENCE.md](doc/QUICK_REFERENCE.md)**
 
+### Radial play, barrier and IPC time stepping
+
+- **ConstraintClearance** - Keeps a point within a given distance of an axis (rod inside a tube), Lagrange multipliers
+- **BarrierClearanceForceField** - The same with the barrier energy of IPC, no constraint solver
+- **IncrementalPotentialIntegrationScheme** - Implicit Euler step solved as in IPC: Newton with inertia, step filter that keeps
+  the gaps of the barriers positive, line search. No adaptation of the barrier stiffness, and the filter is not a
+  conservative continuous collision detection; a displacement imposed by writing positions before the step is not filtered and is not in the
+  velocity of the step (with stiffness-proportional Rayleigh damping it compresses the first element of a rod). The barrier and the scheme go in the
+  same node, with a matrix-free linear solver when both bodies are mapped; the animation loop is `DefaultAnimationLoop`.
+- **Axial Coulomb friction** (off by default): `ConstraintClearance.mu` adds a third line per pair (the axis, force bounded by
+  `mu` times the norm of the disk force); `BarrierClearanceForceField.friction` (with `frictionEps`, `frictionLag`, outputs `axialForce`, `numSliding`)
+  adds a smoothed friction potential as in IPC.  For the IPC scheme take the normal force of the start of the step (`frictionLag = true`), for the
+  static barrier at large steps the one of the trial position.  Only along the axis: no circumferential friction.
+- **Swept spheres** - `ConstraintSweptSphere`, `ConstraintSweptClearance` (thickness read from `RadiusProfile`), `surfaceContact` for friction at the surface.
+
+Unit tests are in `tests/unit`; they cover the clearance constraint and its friction, the barrier and its friction, the incremental potential scheme on
+cases with a known answer, and the swept constraints.  Not covered: the scheme on two mapped bodies, and large scenes.  Known SOFA defect: with two
+mapped states of different sizes `MatrixProjectionMethod` reads out of bounds; use a matrix-free solver with the barrier.
+
 ## Architecture Overview
 
 ConstraintGeometry transforms collision detections from **CollisionAlgorithm** into constraint-based contact resolution using SOFA's Lagrangian constraint solver.
