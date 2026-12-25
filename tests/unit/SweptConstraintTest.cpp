@@ -158,6 +158,26 @@ TEST_F(SweptConstraintTest, WithSurfaceContactTheForcesAreAppliedOnTheSurfaces) 
     EXPECT_NEAR((moved - Vec3(5, 0, 0.3 * angle)).norm(), 0.0, 1e-9);
 }
 
+TEST_F(SweptConstraintTest, TheRecoveryLimitKnowsTheApproachOfTheFreeMotion) {
+    auto* constraint = load<ConstraintSweptSphere>(makeScene(
+        "EdgeGeometry", std::string("<ConstraintSweptSphere name='constraint' maxRecovery='0.1' ") + LINKS + "/>"));
+    ASSERT_NE(constraint, nullptr);
+    constraint->processGeometricalData();
+    const auto& container = constraint->d_container.getValue();
+    ASSERT_EQ(container.size(), 1u);
+
+    // the point moves 0.5 towards the rod during the free motion
+    auto* point = dynamic_cast<sofa::core::behavior::MechanicalState<sofa::defaulttype::Vec3Types>*>(
+        root->getChild("point")->getObject("state"));
+    ASSERT_NE(point, nullptr);
+    sofa::helper::getWriteAccessor(*point->write(sofa::core::vec_id::write_access::freePosition))[0][1] -= 0.5;
+
+    std::unique_ptr<sofa::core::behavior::ConstraintResolution> resolution(container[0]->createConstraintResolution());
+    auto* contact = dynamic_cast<UnilateralConstraintResolution*>(resolution.get());
+    ASSERT_NE(contact, nullptr);
+    EXPECT_NEAR(contact->m_approach, -0.5, 1e-12);
+}
+
 TEST_F(SweptConstraintTest, TheClearanceOfASweptBoreIsTheDifferenceOfTheRadii) {
     for (const double mu : {0.0, 0.5}) {
         std::stringstream options;

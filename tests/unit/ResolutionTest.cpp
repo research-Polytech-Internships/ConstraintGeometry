@@ -315,3 +315,149 @@ TEST(BarrierFunctionTest, DerivativesMatchFiniteDifferencesOnBothSidesOfTheFloor
             << "gap " << s;
     }
 }
+
+namespace {
+
+/// Gauss-Seidel on one contact as the solvers do it: d = dFree + W force before every resolution
+template <class Resolution, unsigned N>
+void sweep(Resolution& resolution, double (&w)[N][N], const double (&dFree)[N], double (&d)[N], double (&force)[N],
+           unsigned sweeps) {
+    double* rows[N];
+    double free[N];
+    for (unsigned i = 0; i < N; i++) {
+        rows[i] = w[i];
+        free[i] = dFree[i];
+    }
+    const auto violations = [&] {
+        for (unsigned i = 0; i < N; i++) {
+            d[i] = dFree[i];
+            for (unsigned j = 0; j < N; j++) d[i] += w[i][j] * force[j];
+        }
+    };
+    for (unsigned k = 0; k < sweeps; k++) {
+        violations();
+        resolution.resolution(0, rows, d, force, free);
+    }
+    violations();
+}
+
+}  // namespace
+
+TEST(ResolutionTest, ComplianceMakesTheContactSettleAtAPenetrationProportionalToTheForce) {
+    UnilateralConstraintResolution resolution;
+    resolution.m_compliance = 3.0;
+    double w[1][1] = {{2.0}}, d[1], force[1] = {0.0};
+    const double dFree[1] = {-5.0};
+    sweep(resolution, w, dFree, d, force, 1);
+    EXPECT_DOUBLE_EQ(force[0], 1.0);
+    sweep(resolution, w, dFree, d, force, 20);  // it stays there
+    EXPECT_NEAR(force[0], 1.0, 1e-12);
+    EXPECT_NEAR(d[0], -3.0 * force[0], 1e-12);
+}
+
+TEST(ResolutionTest, ComplianceAppliesToTheNormalLineOfAFrictionalContact) {
+    UnilateralFrictionResolution resolution(0.5);
+    resolution.m_compliance = 3.0;
+    double w[3][3] = {{2.0, 0.3, 0.2}, {0.3, 2.0, 0.1}, {0.2, 0.1, 2.0}}, d[3], force[3] = {0.0, 0.0, 0.0};
+    const double dFree[3] = {-5.0, -0.2, 0.1};  // sticks
+    sweep(resolution, w, dFree, d, force, 100);
+    EXPECT_GT(force[0], 0.5);
+    EXPECT_NEAR(d[0], -3.0 * force[0], 1e-10);
+    EXPECT_NEAR(d[1], 0.0, 1e-10);
+    EXPECT_NEAR(d[2], 0.0, 1e-10);
+}
+
+TEST(ResolutionTest, TheRecoveryLimitBoundsThePenetrationCorrectedInTheStep) {
+    UnilateralConstraintResolution frictionless;
+    UnilateralFrictionResolution friction(0.5);
+    frictionless.m_maxRecovery = 0.1;
+    friction.m_maxRecovery = 0.1;
+    for (const double penetration : {1.5, 0.05}) {
+        const double corrected = std::min(penetration, 0.1);
+        double w1[1][1] = {{2.0}}, d1[1], f1[1] = {0.0};
+        const double free1[1] = {-penetration};
+        sweep(frictionless, w1, free1, d1, f1, 3);
+        EXPECT_NEAR(d1[0], -penetration + corrected, 1e-12) << penetration;
+
+        double w3[3][3] = {{2.0, 0.0, 0.0}, {0.0, 2.0, 0.0}, {0.0, 0.0, 2.0}}, d3[3], f3[3] = {0.0, 0.0, 0.0};
+        const double free3[3] = {-penetration, 0.0, 0.0};
+        sweep(friction, w3, free3, d3, f3, 3);
+        EXPECT_NEAR(d3[0], -penetration + corrected, 1e-12) << penetration;
+    }
+}
+
+TEST(ResolutionTest, TheRecoveryLimitNeverLetsAFastContactThrough) {
+    // the approach of the step is cancelled whatever the limit: only the penetration of the start is bounded
+    UnilateralConstraintResolution resolution;
+    resolution.m_maxRecovery = 0.1;
+    for (const double start : {0.0, 0.5}) {
+        resolution.m_approach = -1.0;
+        double w[1][1] = {{2.0}}, d[1], f[1] = {0.0};
+        const double dFree[1] = {-start + resolution.m_approach};
+        sweep(resolution, w, dFree, d, f, 3);
+        EXPECT_NEAR(d[0], -std::max(start - 0.1, 0.0), 1e-12) << start;
+    }
+}
+
+TEST(ResolutionTest, ASlidingContactDoesNotLiftOff) {
+    // normal and tangential lines coupled: once converged, the normal violation is zero while the contact slides, so no
+    // de Saxce shift has to be added to it
+    UnilateralFrictionResolution resolution(0.5, std::numeric_limits<double>::max(), std::numeric_limits<double>::max(),
+                                            std::numeric_limits<double>::max(), true);
+    double w[3][3] = {{2.0, 0.6, 0.0}, {0.6, 2.0, 0.0}, {0.0, 0.0, 2.0}}, d[3], force[3] = {0.0, 0.0, 0.0};
+    const double dFree[3] = {-1.0, -5.0, 2.0};
+    sweep(resolution, w, dFree, d, force, 200);
+    EXPECT_GT(std::hypot(d[1], d[2]), 1.0);  // it slides
+    EXPECT_NEAR(d[0], 0.0, 1e-10);
+}
+
+TEST(ResolutionTest, TheTangentBlockSlipsAgainstItsFrictionForce) {
+    // an anisotropic, rotated block with a known solution: normal force 2, mu 0.5, so |ft| = 1, and (A + s I) ft = -b
+    const double c = std::cos(0.4), s = std::sin(0.4), low = 1.0, high = 9.0, shift = 1.5;
+    const double a11 = high * c * c + low * s * s, a22 = high * s * s + low * c * c, a12 = (high - low) * c * s;
+    const double ft1 = -0.6, ft2 = -0.8;
+    double w[3][3] = {{2.0, 0.0, 0.0}, {0.0, a11, a12}, {0.0, a12, a22}};
+    const double dFree[3] = {-4.0, -((a11 + shift) * ft1 + a12 * ft2), -(a12 * ft1 + (a22 + shift) * ft2)};
+
+    for (const bool block : {true, false}) {
+        UnilateralFrictionResolution resolution(0.5, std::numeric_limits<double>::max(),
+                                                std::numeric_limits<double>::max(), std::numeric_limits<double>::max(),
+                                                true);
+        resolution.m_block = block;
+        double d[3], force[3] = {0.0, 0.0, 0.0};
+        sweep(resolution, w, dFree, d, force, block ? 1 : 200);
+        EXPECT_NEAR(force[0], 2.0, 1e-12);
+        const double against = d[1] * force[2] - d[2] * force[1];  // zero if the slip is along the force
+        if (block) {
+            EXPECT_NEAR(force[1], ft1, 1e-9);
+            EXPECT_NEAR(force[2], ft2, 1e-9);
+            EXPECT_NEAR(d[1], -shift * force[1], 1e-9);
+            EXPECT_NEAR(d[2], -shift * force[2], 1e-9);
+        } else {
+            EXPECT_GT(std::abs(against), 0.1);  // line after line, the slip is not opposed to the force
+        }
+    }
+}
+
+TEST(ResolutionTest, TheTangentBlockSticksInsideTheDisk) {
+    UnilateralFrictionResolution resolution(0.5);
+    resolution.m_block = true;
+    double w[3][3] = {{2.0, 0.0, 0.0}, {0.0, 5.0, 3.0}, {0.0, 3.0, 4.0}}, d[3], force[3] = {0.0, 0.0, 0.0};
+    const double dFree[3] = {-4.0, -0.7, -0.4};
+    sweep(resolution, w, dFree, d, force, 1);  // exact in one sweep, unlike line after line
+    EXPECT_LT(std::hypot(force[1], force[2]), 1.0);
+    EXPECT_NEAR(d[1], 0.0, 1e-12);
+    EXPECT_NEAR(d[2], 0.0, 1e-12);
+}
+
+TEST(ResolutionTest, TheTangentBlockAccountsForTheNormalCorrectionOfTheSameCall) {
+    // normal and tangential lines coupled: the block must see the normal force just set, not only the violations given
+    UnilateralFrictionResolution resolution(0.5);
+    resolution.m_block = true;
+    double w[3][3] = {{2.0, 0.5, -0.3}, {0.5, 5.0, 3.0}, {-0.3, 3.0, 4.0}}, d[3], force[3] = {0.0, 0.0, 0.0};
+    const double dFree[3] = {-4.0, -0.7, -0.4};
+    sweep(resolution, w, dFree, d, force, 1);
+    EXPECT_LT(std::hypot(force[1], force[2]), 1.0);  // inside the disk of radius mu * 2
+    EXPECT_NEAR(d[1], 0.0, 1e-12);
+    EXPECT_NEAR(d[2], 0.0, 1e-12);
+}
