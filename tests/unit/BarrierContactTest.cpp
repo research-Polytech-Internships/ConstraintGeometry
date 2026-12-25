@@ -5,6 +5,8 @@
 #include <gtest/gtest.h>
 #include <sofa/core/ExecParams.h>
 #include <sofa/core/MechanicalParams.h>
+#include <sofa/core/behavior/BaseLocalForceFieldMatrix.h>
+#include <sofa/linearalgebra/FullVector.h>
 #include <sofa/simulation/Node.h>
 #include <sofa/simulation/common/SceneLoaderXML.h>
 #include <sofa/testing/BaseSimulationTest.h>
@@ -13,6 +15,7 @@
 #include <algorithm>
 #include <array>
 #include <cmath>
+#include <map>
 #include <sstream>
 #include <string>
 #include <vector>
@@ -63,7 +66,8 @@ std::string ballNearTheSurface() {
 
 /// A ball of mass MASS that moves above the fixed triangle, integrated by the scheme of IPC
 std::string movingBall(double dt, double gravity, const std::string& position, const std::string& velocity,
-                       double damping) {
+                       double damping,
+                       const std::string& obstacle = surface("<FixedProjectiveConstraint indices='0 1 2'/>")) {
     std::stringstream scene;
     scene << "<Node name='root' gravity='0 0 " << gravity << "' dt='" << dt << "'>"
           << "<DefaultAnimationLoop/><CollisionLoop/>"
@@ -72,13 +76,32 @@ std::string movingBall(double dt, double gravity, const std::string& position, c
           << "<Node name='dynamics'>"
           << "<IncrementalPotentialIntegrationScheme name='scheme' tolerance='1e-10' maxIterations='100' "
              "rayleighMass='"
-          << damping << "'/><CGLinearSolver iterations='1000' tolerance='1e-14' threshold='1e-40'/>"
-          << surface("<FixedProjectiveConstraint indices='0 1 2'/>") << "<Node name='ball'>"
+          << damping << "'/><CGLinearSolver iterations='1000' tolerance='1e-14' threshold='1e-40'/>" << obstacle
+          << "<Node name='ball'>"
           << "<MechanicalObject name='state' template='Vec3d' position='" << position << "' velocity='" << velocity
           << "'/><UniformMass totalMass='" << MASS << "'/><PointGeometry name='geometry' mstate='@state'/></Node>"
           << component("@/detect.collisionOutput", "@ball/state @surface/state") << "</Node></Node>";
     return scene.str();
 }
+
+/// The cube [0, 10]^3, fixed
+std::string cube() {
+    return "<Node name='surface'><TriangleSetTopologyContainer name='topology' "
+           "position='0 0 0  10 0 0  0 10 0  10 10 0  0 0 10  10 0 10  0 10 10  10 10 10' "
+           "triangles='0 2 1  1 2 3  4 5 6  5 7 6  0 1 4  1 5 4  2 6 3  3 6 7  0 4 2  2 4 6  1 3 5  3 7 5'/>"
+           "<MechanicalObject name='state' template='Vec3d' position='@topology.position'/>"
+           "<TriangleGeometry name='geometry' mstate='@state' topology='@topology'/>"
+           "<GouraudTriangleNormalHandler name='normals' geometry='@geometry'/>"
+           "<FixedProjectiveConstraint indices='0 1 2 3 4 5 6 7'/></Node>";
+}
+
+/// Assembled matrix, for a comparison with the product of the matrix-free solvers
+struct Entries : sofa::core::behavior::StiffnessMatrixAccumulator {
+    std::map<std::pair<sofa::SignedIndex, sofa::SignedIndex>, double> values;
+    void add(sofa::SignedIndex row, sofa::SignedIndex col, double value) override {
+        values[{row, col}] += value;
+    }
+};
 
 /// Positions, displacements or forces of the ball, then of the three corners of the triangle
 typedef std::array<Vec3, 4> Values;
@@ -170,6 +193,53 @@ public:
         return barrier->getPotentialEnergy(&mparams, sofa::core::ConstMultiVecCoordId(vecid::read_access::position));
     }
 
+    /// The matrix given to the direct solvers, times a displacement, is what addDForce gives.
+    /// To call after a force computation.
+    void expectTheAssembledStiffnessIsThatOfAddDForce() {
+        const auto& states = barrier->getMechanicalStates();
+        std::vector<sofa::linearalgebra::FullVector<SReal>> dx(states.size()), df(states.size());
+        for (std::size_t a = 0; a < states.size(); a++) {
+            dx[a].resize(states[a]->getMatrixSize());
+            df[a].resize(states[a]->getMatrixSize());
+            for (sofa::Index i = 0; i < dx[a].size(); i++) dx[a].set(i, std::sin(1.0 + 3.0 * a + 1.7 * i));
+            // as the solvers do: nothing else gives these vectors their size
+            states[a]->vRealloc(nullptr, sofa::core::VecDerivId(vecid::write_access::dx));
+            states[a]->vRealloc(nullptr, sofa::core::VecDerivId(vecid::write_access::dforce));
+            states[a]->resetVec(nullptr, vecid::write_access::dforce);
+            unsigned offset = 0;
+            states[a]->copyFromBaseVector(vecid::write_access::dx, &dx[a], offset);
+        }
+        mparams.setKFactor(1.0);
+        barrier->addDForce(&mparams, sofa::core::MultiVecDerivId(vecid::write_access::dforce),
+                           sofa::core::ConstMultiVecDerivId(vecid::read_access::dx),
+                           sofa::core::ConstMultiVecCoordId(vecid::read_access::position),
+                           sofa::core::ConstMultiVecDerivId(vecid::read_access::velocity));
+
+        std::vector<std::vector<Entries>> blocks(states.size(), std::vector<Entries>(states.size()));
+        sofa::core::behavior::StiffnessMatrix matrix;
+        for (std::size_t a = 0; a < states.size(); a++)
+            for (std::size_t b = 0; b < states.size(); b++)
+                matrix.setMatrixAccumulator(&blocks[a][b], states[a], states[b]);
+        barrier->buildStiffnessMatrix(&matrix);
+
+        for (std::size_t a = 0; a < states.size(); a++) {
+            unsigned offset = 0;
+            states[a]->copyToBaseVector(&df[a], vecid::read_access::dforce, offset);
+            std::vector<double> product(df[a].size(), 0.0);
+            for (std::size_t b = 0; b < states.size(); b++)
+                for (const auto& [at, value] : blocks[a][b].values) {
+                    ASSERT_LT(at.first, df[a].size());
+                    ASSERT_LT(at.second, dx[b].size());
+                    product[at.first] += value * dx[b][at.second];
+                }
+            double largest = 0.0;
+            for (sofa::Index i = 0; i < df[a].size(); i++) largest = std::max(largest, std::abs(df[a][i]));
+            ASSERT_GT(largest, 0.0) << states[a]->getPathName();
+            for (sofa::Index i = 0; i < df[a].size(); i++)
+                EXPECT_NEAR(product[i], df[a][i], 1.0e-10 * largest) << states[a]->getPathName() << ", line " << i;
+        }
+    }
+
     Vec3 step(unsigned count = 1) {
         for (unsigned i = 0; i < count; i++) sofa::simulation::node::animate(root.get(), root->getDt());
         return sofa::helper::getReadAccessor(*ball->read(sofa::core::ConstVecCoordId(vecid::read_access::position)))[0];
@@ -233,7 +303,7 @@ TEST_F(BarrierContactTest, TheForceIsMinusTheGradientOfTheEnergy) {
         }
 }
 
-TEST_F(BarrierContactTest, TheStiffnessIsTheDerivativeOfTheForce) {
+TEST_F(BarrierContactTest, TheStiffnessIsTheDerivativeOfTheForceAlongTheLineOfThePair) {
     load(ballNearTheSurface());
     pairAt(REST);
     const Values dx = {Vec3(0.3, -0.5, 0.7), Vec3(-0.2, 0.4, 0.1), Vec3(0.6, 0.2, -0.3), Vec3(0.1, -0.4, 0.2)};
@@ -255,9 +325,122 @@ TEST_F(BarrierContactTest, TheStiffnessIsTheDerivativeOfTheForce) {
                        sofa::core::ConstMultiVecDerivId(vecid::read_access::velocity));
     const Values df = read(vecid::write_access::dforce);
     ASSERT_GT(df[0].norm(), 1.0);
-    for (unsigned body = 0; body < 4; body++)
-        EXPECT_NEAR((df[body] - (fAfter[body] - fBefore[body]) / (2 * h)).norm(), 0.0, 1.0e-5 * df[0].norm())
+    for (unsigned body = 0; body < 4; body++) {
+        EXPECT_NEAR(df[body][2], (fAfter[body][2] - fBefore[body][2]) / (2 * h), 1.0e-5 * df[0].norm())
             << "body " << body;
+        // the change of direction of the line is left out: it would make the stiffness indefinite
+        EXPECT_NEAR(std::hypot(df[body][0], df[body][1]), 0.0, 1.0e-12 * df[0].norm()) << "body " << body;
+    }
+    expectTheAssembledStiffnessIsThatOfAddDForce();
+}
+
+TEST_F(BarrierContactTest, BesideTheBorderTheGapIsTheDistance) {
+    load(ballNearTheSurface());
+    // level with the triangle or a little above, 1.5 away from its border x = 0: no contact
+    for (const double height : {0.0, 0.3}) {
+        Values x = REST;
+        x[0] = Vec3(-1.5, 5, height);
+        pairAt(x);
+        EXPECT_EQ(force(x)[0], Vec3()) << "height " << height;
+        EXPECT_NEAR(barrier->smallestGap(), std::hypot(1.5, height) - RADIUS, 1e-12);
+    }
+    // in the range of the barrier, the force goes from the border to the centre of the ball
+    const Vec3 direction(-0.6, 0, 0.8);
+    Values x = REST;
+    x[0] = Vec3(0, 5, 0) + direction * (RADIUS + 0.005);
+    pairAt(x);
+    EXPECT_NEAR((force(x)[0] - direction * normalForce(0.005)).norm(), 0.0, 1e-9 * normalForce(0.005));
+}
+
+TEST_F(BarrierContactTest, ABallFallsFreelyBesideACube) {
+    // 0.02 away from the side x = 10 (twice the range of the barrier), from above the top to below the bottom
+    load(movingBall(0.01, -981.0, "10.52 5 14", "0 0 0", 0.0, cube()), "dynamics");
+    auto* scheme =
+        dynamic_cast<IncrementalPotentialIntegrationScheme*>(root->getChild("dynamics")->getObject("scheme"));
+    ASSERT_NE(scheme, nullptr);
+    double velocity = 0.0, height = 14.0;
+    while (height > -5.0) {
+        velocity -= 981.0 * root->getDt();
+        height += velocity * root->getDt();
+        const Vec3 x = step();
+        ASSERT_TRUE(scheme->d_converged.getValue()) << "height " << height;
+        ASSERT_NEAR((x - Vec3(10.52, 5, height)).norm(), 0.0, 1e-6) << "height " << height;
+    }
+}
+
+TEST_F(BarrierContactTest, OnFramesTheForceIsMinusTheGradientOfTheEnergyAndTheStiffnessIsAssembled) {
+    // a curve given by two frames, lowest near its middle
+    typedef sofa::defaulttype::Rigid3Types Rigid;
+    const std::string frames = "2 3 1 0 0.149438 0 0.988771  6 3.5 1.1 0 -0.149438 0 0.988771";
+    root = SceneLoaderXML::loadFromMemory(
+        "testscene",
+        ("<Node name='root'>" + surface() +
+         "<Node name='ball'><EdgeSetTopologyContainer name='topology' position='2 3 1  6 3.5 1.1' edges='0 1'/>"
+         "<MechanicalObject name='state' template='Rigid3d' position='" +
+         frames +
+         "'/><HermiteEdgeGeometry name='geometry' mstate='@state' topology='@topology'/></Node>"
+         "<ClosestProximityAlgorithm name='detect' from='@ball/geometry' dest='@surface/geometry'/>" +
+         component("@detect.collisionOutput", "@ball/state @surface/state") + "</Node>")
+            .c_str());
+    ASSERT_NE(root, nullptr);
+    sofa::simulation::node::initRoot(root.get());
+    barrier = dynamic_cast<BarrierContactForceField*>(root->getObject("barrier"));
+    detect = dynamic_cast<sofa::collisionalgorithm::ClosestProximityAlgorithm*>(root->getObject("detect"));
+    auto* rod = dynamic_cast<sofa::core::behavior::MechanicalState<Rigid>*>(root->getChild("ball")->getObject("state"));
+    auto* geometry =
+        dynamic_cast<sofa::collisionalgorithm::BaseGeometry*>(root->getChild("ball")->getObject("geometry"));
+    ASSERT_NE(barrier, nullptr);
+    ASSERT_NE(detect, nullptr);
+    ASSERT_NE(rod, nullptr);
+    ASSERT_NE(geometry, nullptr);
+
+    Rigid::VecCoord x =
+        sofa::helper::getReadAccessor(*rod->read(sofa::core::ConstVecCoordId(vecid::read_access::position))).ref();
+    const auto evaluate = [&](const Rigid::VecCoord& at) {
+        sofa::helper::getWriteOnlyAccessor(*rod->write(vecid::write_access::position)).wref() = at;
+        auto f = sofa::helper::getWriteOnlyAccessor(*rod->write(vecid::write_access::force));
+        f.resize(2);
+        f[0] = f[1] = Rigid::Deriv();
+        barrier->addForce(&mparams, sofa::core::MultiVecDerivId(vecid::write_access::force),
+                          sofa::core::ConstMultiVecCoordId(vecid::read_access::position),
+                          sofa::core::ConstMultiVecDerivId(vecid::read_access::velocity));
+        return barrier->getPotentialEnergy(&mparams, sofa::core::ConstMultiVecCoordId(vecid::read_access::position));
+    };
+    const auto pair = [&] {
+        geometry->prepareDetection();
+        detect->doDetection();
+        ASSERT_EQ(detect->d_output.getValue().size(), 1u);
+    };
+    pair();
+    evaluate(x);
+    for (auto& frame : x) frame.getCenter()[2] += 0.004 - barrier->smallestGap();
+    evaluate(x);
+    pair();
+    evaluate(x);
+    ASSERT_EQ(barrier->d_numActive.getValue(), 1);
+    const Rigid::VecDeriv f =
+        sofa::helper::getReadAccessor(*rod->read(sofa::core::ConstVecDerivId(vecid::read_access::force))).ref();
+    expectTheAssembledStiffnessIsThatOfAddDForce();
+    ASSERT_GT(f[0].getVOrientation().norm(), 0.1 * f[0].getVCenter().norm());  // the frames do bend the curve
+
+    const double h = 1.0e-7;
+    for (unsigned frame = 0; frame < 2; frame++)
+        for (unsigned c = 0; c < 6; c++) {
+            const auto moved = [&](double by) {
+                Rigid::VecCoord y = x;
+                Vec3 rotation;
+                if (c < 3)
+                    y[frame].getCenter()[c] += by;
+                else {
+                    rotation[c - 3] = by;
+                    y[frame].getOrientation() =
+                        sofa::type::Quat<SReal>::createQuaterFromEuler(rotation) * y[frame].getOrientation();
+                }
+                return evaluate(y);
+            };
+            EXPECT_NEAR(f[frame][c], -(moved(h) - moved(-h)) / (2 * h), 1.0e-5 * f[frame].getVCenter().norm())
+                << "frame " << frame << ", coordinate " << c;
+        }
 }
 
 TEST_F(BarrierContactTest, TheLargestStepLeavesTheKeptFractionOfTheGap) {

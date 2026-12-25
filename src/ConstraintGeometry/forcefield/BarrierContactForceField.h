@@ -10,17 +10,24 @@ namespace sofa::constraintgeometry {
 /*!
  * \brief The BarrierContactForceField class
  * Keeps the first proximity of each pair on the free side of the surface of the second one with the barrier of IPC
- * instead of a constraint: with n the unit normal of the free side, the gap is
- * s = n . (p_first - p_second) - contactDistance and the energy is kappa * b(s) (see clampedLogBarrier).  No force
- * while s >= dhat.  No friction.
+ * instead of a constraint: the energy is kappa * b(s) (see clampedLogBarrier), with s the gap.  No force while s >=
+ * dhat. No friction.
  *
- * n is the opposite of the normal of `handler`, as in ContactDirection: the free side of a triangle is the one from
- * which its vertices turn counterclockwise.  The gap is signed: a pair that has crossed is pushed back, where the
- * distance alone would push it further.  It is measured along the normal of the surface, so beyond the border of an
- * open surface, or near a sharp edge, it is smaller than the distance.
+ * The gap is measured as ContactDirection does.  On the free side, it is the distance between the two proximities minus
+ * contactDistance, and the force follows the line between them.  On the other side, the pair has crossed: the distance
+ * is counted negative along the normal of the surface, so that the pair is pushed back.  The free side is the one
+ * opposite to the normal of `handler`: for a triangle, the side from which its vertices turn counterclockwise.
  *
- * The normal and the two proximities are those of the last detection: for these the gap is linear in the positions, and
- * the force and the stiffness are exact.  The variation of the normal when the surface turns is neglected.
+ * The force is minus the gradient of the energy for the pairs of the last detection.  The stiffness keeps only the
+ * curvature of the barrier along the line, which is positive (Gauss-Newton): it neglects the change of direction of the
+ * line and, for frames, the variation of the Jacobians.
+ *
+ * Limits:
+ * - A point that passes under the border of an open surface counts as crossed.  A smaller `distance` of the detection
+ *   ignores such pairs, but only the pairs found by the detection are filtered: this distance must stay larger than
+ *   contactDistance + dhat plus the motion of a step, otherwise a fast body goes through the surface.
+ * - Every pair adds its own barrier.  With one pair per point (ClosestProximityAlgorithm), a point in a concave corner
+ *   sees one face at a time, and the Newton iterations may not converge.
  *
  * See BaseBarrierForceField for the node, the states and the solvers.
  */
@@ -81,7 +88,7 @@ public:
     }
 
 protected:
-    /// Unit normal n of the free side at the second proximity, and signed gap s
+    /// Gap s of a pair, and its gradient n with respect to p_first - p_second: a unit vector
     bool gap(const BaseProximity::SPtr& first, const BaseProximity::SPtr& second, core::VecCoordId x, type::Vec3& n,
              double& s) const {
         if (first == nullptr || second == nullptr) return false;
@@ -94,7 +101,12 @@ protected:
             return false;
         }
         n /= norm;
-        s = dot(first->getPosition(x) - second->getPosition(x), n) - d_contactDistance.getValue();
+        const type::Vec3 delta = first->getPosition(x) - second->getPosition(x);
+        const double distance = delta.norm();
+        // a point beside a face, in its plane, has not crossed: the tolerance is for the round-off
+        if (distance > std::numeric_limits<double>::epsilon() && dot(delta, n) > -1.0e-9 * distance)
+            n = delta / distance;
+        s = dot(delta, n) - d_contactDistance.getValue();
         return true;
     }
 };

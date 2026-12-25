@@ -67,7 +67,7 @@ root.addObject("ConstraintUnilateral",
 
 - **ConstraintClearance** - Keeps a point within a given distance of an axis (rod inside a tube), Lagrange multipliers
 - **BarrierClearanceForceField** - The same with the barrier energy of IPC, no constraint solver
-- **BarrierContactForceField** - Contact with a surface with the same barrier energy, along the normal of a handler; no friction yet.
+- **BarrierContactForceField** - Contact with a surface with the same barrier energy; no friction yet.
   Example: `examples/xml_scenes/barrierContact.scn`
 - **IncrementalPotentialIntegrationScheme** - Implicit Euler step solved as in IPC: Newton with inertia, step filter that keeps
   the gaps of the barriers positive, line search. No adaptation of the barrier stiffness, and the filter is not a
