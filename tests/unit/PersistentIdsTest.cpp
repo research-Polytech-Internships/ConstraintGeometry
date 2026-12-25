@@ -5,15 +5,21 @@
 #include <gtest/gtest.h>
 #include <sofa/core/ConstraintParams.h>
 #include <sofa/core/ExecParams.h>
+#include <sofa/core/behavior/MechanicalState.h>
+#include <sofa/defaulttype/VecTypes.h>
 #include <sofa/simulation/Node.h>
+#include <sofa/simulation/Simulation.h>
 #include <sofa/simulation/common/SceneLoaderXML.h>
 #include <sofa/testing/BaseSimulationTest.h>
 
+#include <map>
 #include <sstream>
 #include <string>
+#include <utility>
 #include <vector>
 
 using namespace sofa::constraintgeometry;
+using sofa::collisionalgorithm::BaseGeometry;
 using sofa::collisionalgorithm::BaseProximity;
 using sofa::collisionalgorithm::ClosestProximityAlgorithm;
 using sofa::collisionalgorithm::FixedProximity;
@@ -114,6 +120,9 @@ public:
 
     /// Detection and constraints of a time step, whose lines start at `firstLine`
     void step(unsigned firstLine = 0) {
+        for (const char* side : {"rod", "surface"})
+            if (auto* node = root->getChild(side))
+                dynamic_cast<BaseGeometry*>(node->getObject("geometry"))->prepareDetection();
         detect->doDetection();
         constraint->processGeometricalData();
         constraint->d_constraintIndex.setValue(firstLine);
@@ -167,6 +176,36 @@ TEST_F(PersistentIdsTest, AContactKeepsItsIdentifierWhenItMoves) {
     ASSERT_EQ(before.size(), 2u);
     moveRod("2.1 2 0.9  3.1 2 0.9  4.1 2 0.9");
     EXPECT_EQ(idsOfAStep(), before);
+}
+
+TEST_F(PersistentIdsTest, AContactKeepsItsTangentsWhenItsNormalTilts) {
+    // the tangents that are computed from the normal alone turn by 90 degrees between these two almost flat surfaces
+    const std::string alongX = "0 0 0  10 0 1e-5  0 10 0  10 10 1e-5", alongY = "0 0 0  10 0 0  0 10 1e-5  10 10 1e-5";
+    const std::string isotropic = "mu='0.5' frictionBlock='true'", ids = " persistentIds='true'";
+    for (const auto& [options, keep] :
+         std::vector<std::pair<std::string, bool>>{{isotropic + ids, true},
+                                                   {isotropic, false},
+                                                   {isotropic + ids + " maxForce1='1'", false},
+                                                   {"mu='0.5' frictionCone='true'" + ids, false},
+                                                   {"mu='0.5'" + ids, false}}) {
+        SCOPED_TRACE(options);
+        doTearDown();
+        load(rodOnSquare("2 2 1  3 2 1", 1, options));
+        std::vector<ConstraintNormal> frames;
+        for (const auto& surface : {alongX, alongY}) {
+            ASSERT_TRUE(root->getChild("surface")->getObject("state")->findData("position")->read(surface));
+            step();
+            ASSERT_EQ(constraint->d_container.getValue().size(), 1u);
+            frames.push_back(constraint->d_container.getValue()[0]->getConstraintNormal()[0]);
+            ASSERT_EQ(frames.back().size(), 3u);
+        }
+        const ConstraintNormal& now = frames[1];
+        for (int i = 1; i < 3; i++) {
+            EXPECT_NEAR(dot(now[i], frames[0][i]), keep ? 1.0 : 0.0, 1e-3) << "direction " << i;
+            if (keep) EXPECT_NEAR(dot(now[i], now[0]), 0.0, 1e-12);
+        }
+        EXPECT_NEAR(dot(cross(now[0], now[1]), now[2]), 1.0, 1e-9);
+    }
 }
 
 TEST_F(PersistentIdsTest, AContactKeepsItsIdentifierOnTheNextTriangle) {
@@ -311,4 +350,41 @@ TEST_F(PersistentIdsTest, ContactsOnTheSurfaceHaveIdentifiers) {
     const auto pair = constraint->d_container.getValue()[0]->getFirstPair(0);
     ASSERT_NE(std::dynamic_pointer_cast<SweptSurfaceProximity>(pair), nullptr);
     EXPECT_EQ(idsOfAStep(), before);
+}
+
+namespace {
+
+struct Rest {
+    std::size_t iterations;  ///< of the last step
+    double height;           ///< of a lower node
+};
+
+/// The example after one second, with LCPConstraintSolver
+Rest restOfTheExample(bool persistentIds) {
+    const Node::SPtr root = sofa::simulation::node::load(EXAMPLES_DIR "/xml_scenes/warmStart.scn");
+    auto* contact = dynamic_cast<ConstraintUnilateral*>(root->getObject("contact"));
+    EXPECT_TRUE(contact->d_persistentIds.getValue());
+    contact->d_persistentIds.setValue(persistentIds);
+    sofa::simulation::node::initRoot(root.get());
+    for (int i = 0; i < 100; i++) sofa::simulation::node::animate(root.get(), 0.01);
+
+    EXPECT_EQ(contact->d_container.getValue().size(), 7u);
+    const auto* graph = dynamic_cast<const sofa::Data<std::map<std::string, sofa::type::vector<SReal>>>*>(
+        root->getObject("solver")->findData("graph"));
+    const auto* state = dynamic_cast<sofa::core::behavior::MechanicalState<sofa::defaulttype::Vec3Types>*>(
+        root->getChild("truss")->getObject("state"));
+    const Rest rest{graph->getValue().at("Error").size(),
+                    state->read(sofa::core::vec_id::read_access::position)->getValue()[3].z()};
+    sofa::simulation::node::unload(root);
+    return rest;
+}
+
+}  // namespace
+
+TEST_F(PersistentIdsTest, TheSolverOfTheExampleStartsFromThePreviousForces) {
+    const Rest cold = restOfTheExample(false);
+    const Rest warm = restOfTheExample(true);
+    EXPECT_NEAR(cold.height, 0.2, 1e-3);
+    EXPECT_NEAR(warm.height, cold.height, 1e-5);
+    EXPECT_LT(2 * warm.iterations, cold.iterations);
 }

@@ -77,6 +77,12 @@ public:
         return InternalConstraint<FIRST, SECOND>::create(first, second, normalCreator, resolutionCreator);
     }
 
+    /// Whether the result does not depend on the directions of the tangents (lines 1 and 2 of a contact): they can then
+    /// be kept from one step to the next
+    virtual bool hasFreeTangents() const {
+        return false;
+    }
+
     /*!
      * \brief processGeometricalData
      * Clears constraint container and recreates constraints
@@ -96,7 +102,12 @@ public:
             const auto constraint = createInternalConstraint(input[i].first, input[i].second);
             if (constraint == nullptr || constraint->size() == 0) continue;
             container.push_back(constraint);
-            if (identify) m_contactIds.push_back(m_pairIds[i]);
+            if (!identify) continue;
+            m_contactIds.push_back(m_pairIds[i]);
+            if (hasFreeTangents()) {  // otherwise the forces of the previous step would be along other directions
+                constraint->alignTangents(m_pairTangents[i]);
+                m_pairTangents[i] = constraint->getConstraintNormal()[0][1];
+            }
         }
 
         d_container.endEdit();
@@ -134,6 +145,7 @@ public:
         BaseConstraint::reset();
         m_matcher.clear();
         m_pairIds.clear();
+        m_pairTangents.clear();
         m_contactIds.clear();
     }
 
@@ -234,19 +246,25 @@ public:
     }
 
 private:
-    /// A pair that is found again since the last detection (PairMatcher) keeps its identifier, any other gets a new one
+    /// A pair that is found again since the last detection (PairMatcher) keeps its identifier and its tangent, any
+    /// other gets a new identifier
     void identifyPairs() {
         const std::vector<PersistentID> previous = std::move(m_pairIds);
+        const std::vector<type::Vec3> previousTangents = std::move(m_pairTangents);
         m_matcher.update(d_input.getValue());
         m_pairIds.clear();
+        m_pairTangents.clear();
         for (unsigned i = 0; i < m_matcher.count(); i++) {
             const int match = std::max(m_matcher.exactMatch(i), m_matcher.coarseMatch(i));
-            m_pairIds.push_back(match == collisionalgorithm::PairMatcher::NoMatch ? m_nextId++ : previous[match]);
+            const bool isNew = match == collisionalgorithm::PairMatcher::NoMatch;
+            m_pairIds.push_back(isNew ? m_nextId++ : previous[match]);
+            m_pairTangents.push_back(isNew ? type::Vec3() : previousTangents[match]);
         }
     }
 
     collisionalgorithm::PairMatcher m_matcher;
     std::vector<PersistentID> m_pairIds;     ///< of the pairs of d_input
+    std::vector<type::Vec3> m_pairTangents;  ///< direction 1 of the last constraint of these pairs, null if none
     std::vector<PersistentID> m_contactIds;  ///< of the constraints of the container
     PersistentID m_nextId = 0;
 };

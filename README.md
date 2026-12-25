@@ -89,7 +89,9 @@ root.addObject("ConstraintUnilateral",
   `from`. A contact that appears on an element at the step where another one leaves it takes its identifier, and
   several contacts of the same two elements are told apart by their order only. If `ProximityKey` does not know the first proximity (tetrahedra,
   fixed points), the contact is new at every step, and `LCPConstraintSolver`, which never forgets an identifier, uses more memory at every step.
-  If the contacts of a constraint have different numbers of lines, no identifier is given and a warning is written.
+  With `frictionBlock`, a contact also keeps its tangent directions; otherwise the friction forces of the previous step may be taken along other
+  axes. The other friction laws depend on these directions, which are then computed again at every step: prefer `frictionBlock` with a warm start.
+  Example: `examples/xml_scenes/warmStart.scn`. If the contacts of a constraint have different numbers of lines, no identifier is given and a warning is written.
 - **Swept spheres** - `ConstraintSweptSphere`, `ConstraintSweptClearance` (thickness read from `RadiusProfile`), `surfaceContact` for friction at the surface.
 
 Unit tests are in `tests/unit`; they cover the clearance constraint and its friction, the unilateral resolutions and their options, the barrier and its

@@ -131,6 +131,16 @@ public:
         if (i < m_dirs.size() && isValidDirection(n)) m_dirs[i] = n.normalized();
     }
 
+    /// Turns the directions 1 and 2 about the direction 0 so that the direction 1 is as close as possible to `tangent`.
+    /// Ignored without three directions, or if `tangent` is null or along the direction 0.
+    void alignTangents(const type::Vec3& tangent) {
+        if (m_dirs.size() != 3) return;
+        const type::Vec3 projection = tangent - m_dirs[0] * dot(m_dirs[0], tangent);
+        if (projection.norm() <= 1e-6 * tangent.norm()) return;
+        setDir(1, projection);
+        setDir(2, cross(m_dirs[0], m_dirs[1]));
+    }
+
     ViolationFunction getViolationFunc(unsigned i) {
         if (i < m_functions.size()) return m_functions[i];
         return getViolationFunc();

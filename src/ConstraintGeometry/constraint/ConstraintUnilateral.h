@@ -59,6 +59,12 @@ public:
           l_directions(initLink("directions", "link to the default direction")) {
     }
 
+    /// Only the tangential forces solved together give the same friction whatever the tangents
+    bool hasFreeTangents() const override {
+        return d_friction.getValue() != 0.0 && d_frictionBlock.getValue() &&
+               std::min(d_maxforce1.getValue(), d_maxforce2.getValue()) == std::numeric_limits<double>::max();
+    }
+
     ConstraintNormal createConstraintNormal(const BaseProximity::SPtr& first,
                                             const BaseProximity::SPtr& second) const override {
         if (l_directions == NULL) return ConstraintNormal();
