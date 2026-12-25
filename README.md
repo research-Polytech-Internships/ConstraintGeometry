@@ -69,17 +69,25 @@ root.addObject("ConstraintUnilateral",
 - **BarrierClearanceForceField** - The same with the barrier energy of IPC, no constraint solver
 - **IncrementalPotentialIntegrationScheme** - Implicit Euler step solved as in IPC: Newton with inertia, step filter that keeps
   the gaps of the barriers positive, line search. No adaptation of the barrier stiffness, and the filter is not a
-  conservative continuous collision detection; a displacement imposed by writing positions before the step is not filtered and is not in the
-  velocity of the step (with stiffness-proportional Rayleigh damping it compresses the first element of a rod). The barrier and the scheme go in the
-  same node, with a matrix-free linear solver when both bodies are mapped; the animation loop is `DefaultAnimationLoop`.
-- **Axial Coulomb friction** (off by default): `ConstraintClearance.mu` adds a third line per pair (the axis, force bounded by
-  `mu` times the norm of the disk force); `BarrierClearanceForceField.friction` (with `frictionEps`, `frictionLag`, outputs `axialForce`, `numSliding`)
-  adds a smoothed friction potential as in IPC.  For the IPC scheme take the normal force of the start of the step (`frictionLag = true`), for the
-  static barrier at large steps the one of the trial position.  Only along the axis: no circumferential friction.
+  conservative continuous collision detection. The barrier and the scheme go in the same node, with a matrix-free linear solver when both bodies are
+  mapped; the animation loop is `DefaultAnimationLoop`.
+- **Positions imposed by writing them before the step** (a controller that drives a base): by default they are not in the velocity of the step
+  (with stiffness-proportional Rayleigh damping this compresses the first element of a rod), not filtered, and the friction of the barrier does not
+  see them on the bodies in contact.  `prescribedMotion = true` of the scheme takes them as a motion of the step, applied in parts if it would cross a
+  barrier.
+- **Coulomb friction** (off by default): `ConstraintClearance.mu` adds a third line per pair (the axis, force bounded by `mu` times the norm of the disk
+  force); `BarrierClearanceForceField.friction` (with `frictionEps` or `frictionVelocityEps`, `frictionLag`, outputs `axialForce`, `numSliding`) adds a
+  smoothed friction potential as in IPC.  For the IPC scheme take the normal force of the start of the step (`frictionLag = true`), and
+  `frictionIterations > 1` to set it again within the step; for the static barrier at large steps keep `frictionLag = false`.
+  `frictionDirection = "tangent"` also opposes the slip around the axis (not the rotation of the rod about itself); the constraint is axial only.
+- **Contact options of `ConstraintUnilateral`** (off by default, also for `ConstraintSweptSphere`): `compliance` (soft contact), `maxRecovery`
+  (largest part of an already present penetration corrected in one step; the approach during the step is always cancelled; keep it above the error of one correction step - with a strongly nonlinear mapping such as a long Cosserat rod, a too small limit lets the penetration grow), `frictionBlock` (the two tangential forces solved together on the Coulomb disk, so that a sliding
+  contact slips against its friction force).
 - **Swept spheres** - `ConstraintSweptSphere`, `ConstraintSweptClearance` (thickness read from `RadiusProfile`), `surfaceContact` for friction at the surface.
 
-Unit tests are in `tests/unit`; they cover the clearance constraint and its friction, the barrier and its friction, the incremental potential scheme on
-cases with a known answer, and the swept constraints.  Not covered: the scheme on two mapped bodies, and large scenes.  Known SOFA defect: with two
+Unit tests are in `tests/unit`; they cover the clearance constraint and its friction, the unilateral resolutions and their options, the barrier and its
+friction, the incremental potential scheme on cases with a known answer (imposed motion, friction iterations), and the swept constraints.  Not covered:
+the scheme on two mapped bodies, and large scenes.  Known SOFA defect: with two
 mapped states of different sizes `MatrixProjectionMethod` reads out of bounds; use a matrix-free solver with the barrier.
 
 ## Architecture Overview

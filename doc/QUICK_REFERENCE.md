@@ -96,6 +96,9 @@ root.addObject("ConstraintUnilateral",
     directions="@dir",
     mu=0.0,                 # friction: 0=frictionless, >0=Coulomb
     frictionCone=False,     # True: project the friction force on the Coulomb cone; False: bound each tangent by mu*fn (pyramid)
+    compliance=0.0,         # soft contact: penetration = compliance * constraint force
+    maxRecovery=1e30,       # part of a present penetration corrected per step
+    frictionBlock=False,    # solve the two tangential forces together (Coulomb disk, maximal dissipation)
     contactDistance=0.0,    # thickness of the contact, e.g. the radius of a rod
     maxForce0=1e10)         # also maxForce1, maxForce2 for the friction axes
 ```
@@ -144,8 +147,8 @@ All options are off by default.  Unit tests are in `../tests/unit`.
 | `TransverseDirection` | two directions orthogonal to the axis given by a normal handler: with `ConstraintBilateral`, a point stays on an axis and slides | `handler`, `useFirst` |
 | `ConstraintClearance` | keeps a point within a distance of an axis (rod in a tube): the two transverse lines are solved together, as a disk; optional axial Coulomb friction | `clearance`, `directions`, `mu` (0: none; > 0 adds a third line on the axis) |
 | `ConstraintSweptSphere`, `ConstraintSweptClearance` | `ConstraintUnilateral` / `ConstraintClearance` whose thickness is read from `RadiusProfile` | `surfaceContact` (friction at the surface) |
-| `BarrierClearanceForceField` | the same play with the barrier energy of IPC, no constraint solver; matrix-free CG is needed when both bodies are mapped | `clearance`, `dhat`, `kappa`, `floor`; friction: `friction`, `frictionEps`, `frictionLag`; outputs `minGap`, `numActive`, `axialForce`, `numSliding` |
-| `IncrementalPotentialIntegrationScheme` | implicit Euler step solved as in IPC (Newton, step filter, line search); animation loop `DefaultAnimationLoop` | `maxIterations`, `maxLineSearch`, `tolerance`, `keptGap` |
+| `BarrierClearanceForceField` | the same play with the barrier energy of IPC, no constraint solver; matrix-free CG is needed when both bodies are mapped | `clearance`, `dhat`, `kappa`, `floor`; friction: `friction`, `frictionEps`, `frictionVelocityEps`, `frictionLag`, `frictionDirection`; outputs `minGap`, `numActive`, `axialForce`, `numSliding` |
+| `IncrementalPotentialIntegrationScheme` | implicit Euler step solved as in IPC (Newton, step filter, line search); animation loop `DefaultAnimationLoop` | `maxIterations`, `maxLineSearch`, `tolerance`, `keptGap`, `frictionIterations`, `frictionTolerance`, `prescribedMotion` |
 
 Friction normal force: with the IPC scheme use `frictionLag = true` (normal force of the start of the step); for the static barrier at large steps keep `false`.
 A displacement imposed by writing positions before the step is not filtered and is not in the step velocity: avoid stiffness-proportional Rayleigh damping there.
