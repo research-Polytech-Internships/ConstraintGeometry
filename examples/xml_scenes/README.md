@@ -5,5 +5,7 @@
 `GenericConstraintSolver` is `BlockGaussSeidelConstraintSolver`, `FindClosestProximityAlgorithm` no longer exists, `EulerImplicit`
 is `EulerImplicitIntegrationScheme` ..., and they need a Geomagic haptic plugin).  They are kept as a record only.
 
+`warmStart.scn` works (warm start of the constraint solver, checked by `tests/unit/PersistentIdsTest.cpp`).
+
 Working scenes: `../../../CollisionAlgorithm/examples/NeedleInsertion.py` (needle in a gel) and
 `../../../CollisionAlgorithm/examples/RodOnSurface.py` (a flexible rod resting on a triangle surface, with friction).
