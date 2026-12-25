@@ -83,10 +83,16 @@ root.addObject("ConstraintUnilateral",
 - **Contact options of `ConstraintUnilateral`** (off by default, also for `ConstraintSweptSphere`): `compliance` (soft contact), `maxRecovery`
   (largest part of an already present penetration corrected in one step; the approach during the step is always cancelled; keep it above the error of one correction step - with a strongly nonlinear mapping such as a long Cosserat rod, a too small limit lets the penetration grow), `frictionBlock` (the two tangential forces solved together on the Coulomb disk, so that a sliding
   contact slips against its friction force).
+- **Warm start** (off by default): with `persistentIds = true`, any constraint gives the solver an identifier per contact, kept from one step to the
+  next, so that the solver can start from the previous forces (`LCPConstraintSolver` of SOFA, the `WarmStart...` solvers of the ContactSolvers plugin).
+  A contact is followed along the element of its first proximity, also when it slides to the neighbour triangle of the second one: put the rod in
+  `from`. A contact that appears on an element at the step where another one leaves it takes its identifier. Proximities that `ProximityKey` does
+  not know (tetrahedra, fixed points) get a new identifier at every step.
 - **Swept spheres** - `ConstraintSweptSphere`, `ConstraintSweptClearance` (thickness read from `RadiusProfile`), `surfaceContact` for friction at the surface.
 
 Unit tests are in `tests/unit`; they cover the clearance constraint and its friction, the unilateral resolutions and their options, the barrier and its
-friction, the incremental potential scheme on cases with a known answer (imposed motion, friction iterations), and the swept constraints.  Not covered:
+friction, the incremental potential scheme on cases with a known answer (imposed motion, friction iterations), the swept constraints, and
+the identifiers of the contacts.  Not covered:
 the scheme on two mapped bodies, and large scenes.  Known SOFA defect: with two
 mapped states of different sizes `MatrixProjectionMethod` reads out of bounds; use a matrix-free solver with the barrier.
 

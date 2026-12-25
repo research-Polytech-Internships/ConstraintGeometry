@@ -12,6 +12,7 @@ set(UNIT_TEST_SOURCES
     BarrierClearanceTest.cpp
     IncrementalPotentialSchemeTest.cpp
     SweptConstraintTest.cpp
+    PersistentIdsTest.cpp
 )
 
 foreach(test_file ${UNIT_TEST_SOURCES})

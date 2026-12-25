@@ -100,6 +100,7 @@ root.addObject("ConstraintUnilateral",
     maxRecovery=1e30,       # part of a present penetration corrected per step
     frictionBlock=False,    # solve the two tangential forces together (Coulomb disk, maximal dissipation)
     contactDistance=0.0,    # thickness of the contact, e.g. the radius of a rod
+    persistentIds=False,    # identify the contacts from one step to the next, for a solver with a warm start
     maxForce0=1e10)         # also maxForce1, maxForce2 for the friction axes
 ```
 
