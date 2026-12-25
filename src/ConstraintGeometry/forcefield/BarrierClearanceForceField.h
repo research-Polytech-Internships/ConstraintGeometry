@@ -20,6 +20,7 @@
 #include <algorithm>
 #include <array>
 #include <limits>
+#include <string>
 #include <unordered_map>
 #include <vector>
 
@@ -43,7 +44,13 @@ namespace sofa::constraintgeometry {
  * position tried, and its variation is left out of the stiffness (the stiffness stays symmetric: the iteration is a
  * fixed point in the normal force, which converges at a rate of the order of mu); with `frictionLag` it is the one of
  * the beginning of the step, as in IPC (one fixed-point iteration per step: only for steps in which the contacts
- * hardly change).  The pairs are matched from one step to the next by their first proximity (ProximityKey).
+ * hardly change).  IncrementalPotentialIntegrationScheme can set that force again within the step
+ * (`frictionIterations`).  The pairs are matched from one step to the next by their first proximity (ProximityKey).
+ *
+ * `frictionDirection` = "tangent" opposes the whole slip in the plane tangent to the wall (normal to the offset at the
+ * beginning of the step): along the axis and around it.  The rotation of the first body about itself is not seen: the
+ * slip is that of the proximity, not of the surface around it.  `frictionVelocityEps` > 0 sets the smoothing as a
+ * velocity (`frictionEps` = that velocity times the time step).
  *
  * It must be in a node under the solver that integrates both bodies, and `mechanicalStates` must list the two states.
  * When both states are mapped (points on a rigid frame, frames of a Cosserat rod), use a matrix-free linear solver
@@ -76,6 +83,8 @@ public:
     Data<bool> d_frictionLag;
     Data<double> d_axialForce;
     Data<int> d_numSliding;
+    Data<std::string> d_frictionDirection;
+    Data<double> d_frictionVelocityEps;
 
     BarrierClearanceForceField()
         : d_input(initData(&d_input, "input", "Link to detection output")),
@@ -100,7 +109,13 @@ public:
           d_axialForce(initData(&d_axialForce, 0.0, "axialForce",
                                 "OUTPUT: sum of the friction forces on the first proximities, along the axis")),
           d_numSliding(
-              initData(&d_numSliding, 0, "numSliding", "OUTPUT: pairs with a friction force (last computation)")) {
+              initData(&d_numSliding, 0, "numSliding", "OUTPUT: pairs with a friction force (last computation)")),
+          d_frictionDirection(initData(&d_frictionDirection, std::string("axial"), "frictionDirection",
+                                       "Slip that the friction opposes: along the axis (\"axial\") or in the plane "
+                                       "tangent to the wall (\"tangent\")")),
+          d_frictionVelocityEps(initData(&d_frictionVelocityEps, 0.0, "frictionVelocityEps",
+                                         "If positive, the friction is smoothed under this slip velocity (frictionEps "
+                                         "is then this velocity times the time step)")) {
     }
 
     void init() override {
@@ -110,6 +125,9 @@ public:
         if (!(d_dhat.getValue() > 0.0 && d_dhat.getValue() <= d_clearance.getValue()))
             msg_error() << "dhat must be positive and not larger than clearance";
         if (!(d_floor.getValue() > 0.0 && d_floor.getValue() < 1.0)) msg_error() << "floor must be in (0, 1)";
+        const std::string& direction = d_frictionDirection.getValue();
+        if (direction != "axial" && direction != "tangent")
+            msg_error() << "frictionDirection must be \"axial\" or \"tangent\": \"" << direction << "\"";
     }
 
     void addForce(const core::MechanicalParams* /*mparams*/, core::MultiVecDerivId fId, core::ConstMultiVecCoordId xId,
@@ -193,6 +211,23 @@ public:
         return largest;
     }
 
+    double updateLaggedForces() override {
+        if (!(d_friction.getValue() > 0.0 && d_frictionLag.getValue())) return 0.0;
+        if (l_handler == NULL || this->getMechanicalStates().empty()) return 0.0;
+        const core::VecCoordId x(m_xId.getId(this->getMechanicalStates()[0]).getIndex());
+        double change = 0.0, largest = 0.0;
+        for (const auto& pair : d_input.getValue()) {
+            if (pair.first == nullptr || pair.second == nullptr) continue;
+            const auto found = m_anchors.find(collisionalgorithm::ProximityKey::make(pair.first));
+            if (found == m_anchors.end()) continue;
+            const double normal = normalForce(pair.first, pair.second, x);
+            change = std::max(change, std::abs(normal - found->second.normalForce));
+            largest = std::max({largest, normal, found->second.normalForce});
+            found->second.normalForce = normal;
+        }
+        return largest > 0.0 ? change / largest : 0.0;
+    }
+
     SReal getPotentialEnergy(const core::MechanicalParams* /*mparams*/,
                              core::ConstMultiVecCoordId /*xId*/) const override {
         return m_energy;
@@ -230,6 +265,7 @@ protected:
     /// (a material point of the second body), the axis direction and the normal force of the barrier
     struct Anchor {
         type::Vec3 p0, q0, t0;
+        type::Vec3 n0;  ///< from the axis to the first proximity (zero if it is on the axis)
         BaseProximity::SPtr second;
         double normalForce = 0.0;
     };
@@ -261,6 +297,8 @@ protected:
             anchor.p0 = pair.first->getPosition(x);
             anchor.q0 = pair.second->getPosition(x);
             anchor.t0 = t;
+            const double distance = r.norm();
+            if (distance > std::numeric_limits<double>::epsilon()) anchor.n0 = r / distance;
             anchor.second = pair.second->copy();
             anchor.normalForce = (s < d_dhat.getValue()) ? -d_kappa.getValue() * b.first : 0.0;
             m_anchors[key] = std::move(anchor);
@@ -270,7 +308,10 @@ protected:
     /// Smoothed Coulomb friction along the axis (see the class): force, stiffness and potential of every anchored pair
     void addFriction(core::MultiVecDerivId fId, core::VecCoordId x) {
         refreshAnchors(x);
-        const double mu = d_friction.getValue(), eps = d_frictionEps.getValue();
+        const double mu = d_friction.getValue();
+        const double velocity = d_frictionVelocityEps.getValue();
+        const double eps = velocity > 0.0 ? velocity * this->getContext()->getDt() : d_frictionEps.getValue();
+        const bool tangent = d_frictionDirection.getValue() == "tangent";
         double axial = 0.0;
         int sliding = 0;
         for (const auto& pair : d_input.getValue()) {
@@ -278,21 +319,14 @@ protected:
             const auto found = m_anchors.find(collisionalgorithm::ProximityKey::make(pair.first));
             if (found == m_anchors.end()) continue;
             const Anchor& anchor = found->second;
-            double normal = anchor.normalForce;
-            if (!d_frictionLag.getValue()) {
-                type::Vec3 t, r;
-                normal = 0.0;
-                if (offset(pair.first, pair.second, x, t, r)) {
-                    const double s = d_clearance.getValue() - r.norm();
-                    if (s < d_dhat.getValue())
-                        normal = -d_kappa.getValue() *
-                                 clampedLogBarrier(s, d_dhat.getValue(), d_floor.getValue() * d_dhat.getValue()).first;
-                }
-            }
+            const double normal =
+                d_frictionLag.getValue() ? anchor.normalForce : normalForce(pair.first, pair.second, x);
             if (!(normal > 0.0)) continue;
             const type::Vec3 change =
                 (pair.first->getPosition(x) - anchor.second->getPosition(x)) - (anchor.p0 - anchor.q0);
-            const double u = dot(change, anchor.t0), y = std::abs(u);
+            const bool plane = tangent && anchor.n0.norm2() > 0.0;
+            const type::Vec3 slip = change - anchor.n0 * dot(change, anchor.n0);  // in the plane tangent to the wall
+            const double u = dot(change, anchor.t0), y = plane ? slip.norm() : std::abs(u);
             double value, first, second;  // of the smoothed norm of the slip
             if (y < eps) {
                 value = y * y / eps - y * y * y / (3.0 * eps * eps);
@@ -305,20 +339,41 @@ protected:
             }
             const double scale = mu * normal;
             m_energy += scale * value;
-            const type::Vec3 force = anchor.t0 * (-scale * first * (u >= 0.0 ? 1.0 : -1.0));  // on the first proximity
+            type::Vec3 e;  // direction of a slip in the tangent plane
+            if (plane && y > 0.0) e = slip / y;
+            const type::Vec3 force = plane ? e * (-scale * first)  // on the first proximity
+                                           : anchor.t0 * (-scale * first * (u >= 0.0 ? 1.0 : -1.0));
             axial += dot(force, anchor.t0);
             if (first > 0.0) sliding++;
 
             Term term;
             fillJacobian(*pair.first, *anchor.second, term);
             sortDofs(term);
+            const double around = y > 0.0 ? first / y : 2.0 / eps;  // stiffness across the slip, in the plane
             for (unsigned i = 0; i < 3; i++)
-                for (unsigned j = 0; j < 3; j++) term.hessian[i][j] = scale * second * anchor.t0[i] * anchor.t0[j];
+                for (unsigned j = 0; j < 3; j++) {
+                    if (plane) {
+                        const double projector = (i == j ? 1.0 : 0.0) - anchor.n0[i] * anchor.n0[j];
+                        term.hessian[i][j] = scale * (second * e[i] * e[j] + around * (projector - e[i] * e[j]));
+                    } else {
+                        term.hessian[i][j] = scale * second * anchor.t0[i] * anchor.t0[j];
+                    }
+                }
             for (const Dof& dof : term.dofs) addToState(fId, dof, project(dof, force));
             m_terms.push_back(std::move(term));
         }
         d_axialForce.setValue(axial);
         d_numSliding.setValue(sliding);
+    }
+
+    /// Force of the barrier on a pair at the positions x (0 if the pair is not in its range)
+    double normalForce(const BaseProximity::SPtr& first, const BaseProximity::SPtr& second, core::VecCoordId x) const {
+        type::Vec3 t, r;
+        if (!offset(first, second, x, t, r)) return 0.0;
+        const double s = d_clearance.getValue() - r.norm();
+        if (s >= d_dhat.getValue()) return 0.0;
+        return -d_kappa.getValue() *
+               clampedLogBarrier(s, d_dhat.getValue(), d_floor.getValue() * d_dhat.getValue()).first;
     }
 
     /// One degree of freedom (point or frame) of a pair and the three rows of the Jacobian of p_first - p_second

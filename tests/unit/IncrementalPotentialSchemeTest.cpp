@@ -74,6 +74,19 @@ std::string tube(double dt, double gravity, const std::string& velocity, double 
     return scene.str();
 }
 
+/// Two points on a spring along x: the first one is fixed and only moved by writing its position
+std::string pulled(double dt, double stiffnessRayleigh, bool prescribedMotion) {
+    std::stringstream scene;
+    scene << "<Node name='root' gravity='0 0 0' dt='" << dt << "'><DefaultAnimationLoop/><Node name='points'>"
+          << "<IncrementalPotentialIntegrationScheme name='scheme' tolerance='1e-11' updateDetection='false' "
+             "rayleighStiffness='"
+          << stiffnessRayleigh << "' prescribedMotion='" << (prescribedMotion ? "true" : "false") << "'/>" << SOLVER
+          << "<MechanicalObject name='state' template='Vec3d' position='0 0 0  1 0 0'/>"
+          << "<UniformMass totalMass='0.2'/><SpringForceField spring='0 1 50 0 1'/>"
+          << "<FixedProjectiveConstraint indices='0'/></Node></Node>";
+    return scene.str();
+}
+
 double barrierForce(double gap) {
     return -KAPPA * clampedLogBarrier(gap, DHAT, 1.0e-3 * DHAT).first;
 }
@@ -227,4 +240,157 @@ TEST_F(IncrementalPotentialSchemeTest, TheFilterAloneKeepsTheGapPositive) {
     EXPECT_GT(scheme->d_smallestGap.getValue(), 0.0);
     EXPECT_LT(std::hypot(x[0][1], x[0][2]), CLEARANCE);
     EXPECT_GT(std::hypot(x[0][1], x[0][2]), 0.5 * CLEARANCE);  // it went to the wall, it did not stay in place
+}
+
+TEST_F(IncrementalPotentialSchemeTest, AWrittenPositionIsAMotionOfTheStepOnRequest) {
+    const double dt = 0.05, damping = 0.1, k = 50.0, m = 0.1, length = 1.0;
+    for (const bool prescribed : {false, true}) {
+        ASSERT_TRUE(load(pulled(dt, damping, prescribed)));
+        auto* state = dynamic_cast<State*>(root->getChild("points")->getObject("state"));
+        ASSERT_NE(state, nullptr);
+        step();  // at rest: the scheme records where the step ends
+        double x1 = 1.0, v1 = 0.0, x0 = 0.0;
+        for (unsigned i = 0; i < 20; i++) {
+            const double next = x0 + 0.02;
+            {
+                auto x = sofa::helper::getWriteAccessor(*state->write(sofa::core::vec_id::write_access::position));
+                x[0][0] = next;
+            }
+            step();
+            // implicit Euler on the free point; the velocity of the other one is that of the write, or none
+            const double v0 = prescribed ? (next - x0) / dt : 0.0;
+            v1 = (m * v1 / dt - k * (x1 - next - length) + damping * k * v0) / (m / dt + k * dt + damping * k);
+            x1 += dt * v1;
+            x0 = next;
+            const auto x = sofa::helper::getReadAccessor(
+                *state->read(sofa::core::ConstVecCoordId(sofa::core::vec_id::read_access::position)));
+            const auto v = sofa::helper::getReadAccessor(
+                *state->read(sofa::core::ConstVecDerivId(sofa::core::vec_id::read_access::velocity)));
+            EXPECT_NEAR(x[0][0], x0, 1e-12) << "step " << i;
+            EXPECT_NEAR(v[0][0], v0, 1e-9) << "step " << i;
+            EXPECT_NEAR(x[1][0], x1, 1e-8) << "prescribedMotion " << prescribed << ", step " << i;
+        }
+    }
+}
+
+TEST_F(IncrementalPotentialSchemeTest, AWrittenFrameGetsItsAngularVelocity) {
+    typedef sofa::core::behavior::MechanicalState<sofa::defaulttype::Rigid3Types> Frames;
+    const double dt = 0.1, angle = 2.0;
+    ASSERT_TRUE(
+        load("<Node name='root' dt='0.1'><DefaultAnimationLoop/><Node name='frames'>"
+             "<IncrementalPotentialIntegrationScheme name='scheme' prescribedMotion='true' "
+             "updateDetection='false'/><CGLinearSolver iterations='100' tolerance='1e-14' threshold='1e-40'/>"
+             "<MechanicalObject name='state' template='Rigid3d' position='0 0 0 0 0 0 1'/>"
+             "<UniformMass totalMass='1'/><FixedProjectiveConstraint indices='0'/></Node></Node>"));
+    auto* state = dynamic_cast<Frames*>(root->getChild("frames")->getObject("state"));
+    ASSERT_NE(state, nullptr);
+    step();
+    const sofa::type::Quat<double> turn(sofa::type::Vec3(0.6, 0.0, 0.8), angle);
+    {
+        auto x = sofa::helper::getWriteAccessor(*state->write(sofa::core::vec_id::write_access::position));
+        x[0].getCenter() = sofa::type::Vec3(0.3, 0, 0);
+        x[0].getOrientation() = turn;
+    }
+    step();
+    const auto x = sofa::helper::getReadAccessor(
+        *state->read(sofa::core::ConstVecCoordId(sofa::core::vec_id::read_access::position)));
+    const auto v = sofa::helper::getReadAccessor(
+        *state->read(sofa::core::ConstVecDerivId(sofa::core::vec_id::read_access::velocity)));
+    EXPECT_NEAR(v[0].getVCenter()[0], 0.3 / dt, 1e-9);
+    EXPECT_NEAR(v[0].getVOrientation()[0], 0.6 * angle / dt, 1e-9);
+    EXPECT_NEAR(v[0].getVOrientation()[1], 0.0, 1e-9);
+    EXPECT_NEAR(v[0].getVOrientation()[2], 0.8 * angle / dt, 1e-9);
+    for (unsigned c = 0; c < 4; c++) EXPECT_NEAR(x[0].getOrientation()[c], turn[c], 1e-12) << c;
+}
+
+TEST_F(IncrementalPotentialSchemeTest, ATubeMovedByHandCarriesThePointWhenItsMotionIsFiltered) {
+    for (const bool prescribed : {false, true}) {
+        ASSERT_TRUE(load(
+            tube(0.01, 0.0, "0 0 0", 0.0, std::string("prescribedMotion='") + (prescribed ? "true" : "false") + "'")));
+        auto* scheme =
+            dynamic_cast<IncrementalPotentialIntegrationScheme*>(root->getChild("dynamics")->getObject("scheme"));
+        auto* axis = dynamic_cast<State*>(root->getChild("dynamics")->getChild("axis")->getObject("state"));
+        auto* point = dynamic_cast<State*>(root->getChild("dynamics")->getChild("point")->getObject("state"));
+        ASSERT_NE(scheme, nullptr);
+        ASSERT_NE(axis, nullptr);
+        ASSERT_NE(point, nullptr);
+        step();
+        {
+            auto x = sofa::helper::getWriteAccessor(*axis->write(sofa::core::vec_id::write_access::position));
+            for (unsigned i = 0; i < 2; i++) x[i][1] += 3 * CLEARANCE;
+        }
+        step();
+        const auto x = sofa::helper::getReadAccessor(
+            *point->read(sofa::core::ConstVecCoordId(sofa::core::vec_id::read_access::position)));
+        const double distance = std::hypot(x[0][1] - 3 * CLEARANCE, x[0][2]);
+        if (prescribed) {
+            EXPECT_LT(distance, CLEARANCE);
+            EXPECT_GT(scheme->d_smallestGap.getValue(), 0.0);
+            EXPECT_TRUE(scheme->d_converged.getValue());
+        } else {
+            EXPECT_LT(scheme->d_smallestGap.getValue(), 0.0);  // the step starts with the wall through the point
+        }
+    }
+}
+
+TEST_F(IncrementalPotentialSchemeTest, FrictionSeesTheMotionOfATubeMovedByHandOnRequest) {
+    for (const bool prescribed : {false, true}) {
+        std::string scene = tube(0.01, -9810.0, "0 0 0", 20.0,
+                                 std::string("prescribedMotion='") + (prescribed ? "true" : "false") + "'");
+        const std::string field = "name='barrier' ";
+        scene.insert(scene.find(field) + field.size(), "friction='0.5' frictionEps='1e-3' frictionLag='true' ");
+        ASSERT_TRUE(load(scene));
+        auto* axis = dynamic_cast<State*>(root->getChild("dynamics")->getChild("axis")->getObject("state"));
+        auto* point = dynamic_cast<State*>(root->getChild("dynamics")->getChild("point")->getObject("state"));
+        ASSERT_NE(axis, nullptr);
+        ASSERT_NE(point, nullptr);
+        for (unsigned i = 0; i < 300; i++) step();  // the weight comes to rest on the wall
+        for (unsigned i = 0; i < 10; i++) {
+            {
+                auto x = sofa::helper::getWriteAccessor(*axis->write(sofa::core::vec_id::write_access::position));
+                for (unsigned e = 0; e < 2; e++) x[e][0] += 0.002;  // along its own axis
+            }
+            step();
+        }
+        const auto x = sofa::helper::getReadAccessor(
+            *point->read(sofa::core::ConstVecCoordId(sofa::core::vec_id::read_access::position)));
+        if (prescribed)
+            EXPECT_NEAR(x[0][0], 0.02, 0.002);  // dragged along
+        else
+            EXPECT_NEAR(x[0][0], 0.0, 1e-6);  // the pairs are anchored after the write: no slip to oppose
+    }
+}
+
+TEST_F(IncrementalPotentialSchemeTest, FrictionIterationsGiveTheNormalForceOfTheEndOfTheStep) {
+    // a point thrown along the tube lands during the step: it is not in contact when the step starts
+    const double dt = 0.05, speed = 5.0, mu = 5.0e-4;
+    for (const unsigned solutions : {1u, 30u}) {
+        std::string scene = tube(dt, -9810.0, "5 0 0", 0.0,
+                                 "frictionIterations='" + std::to_string(solutions) + "' frictionTolerance='1e-9'");
+        const std::string field = "name='barrier' ";
+        scene.insert(scene.find(field) + field.size(), "friction='5e-4' frictionEps='1e-3' frictionLag='true' ");
+        ASSERT_TRUE(load(scene));
+        auto* scheme =
+            dynamic_cast<IncrementalPotentialIntegrationScheme*>(root->getChild("dynamics")->getObject("scheme"));
+        auto* point = dynamic_cast<State*>(root->getChild("dynamics")->getChild("point")->getObject("state"));
+        ASSERT_NE(scheme, nullptr);
+        ASSERT_NE(point, nullptr);
+        step();
+        const auto x = sofa::helper::getReadAccessor(
+            *point->read(sofa::core::ConstVecCoordId(sofa::core::vec_id::read_access::position)));
+        const auto v = sofa::helper::getReadAccessor(
+            *point->read(sofa::core::ConstVecDerivId(sofa::core::vec_id::read_access::velocity)));
+        const double normal = barrierForce(CLEARANCE - std::hypot(x[0][1], x[0][2]));
+        ASSERT_GT(dt * mu * normal / MASS, 0.1);  // a friction large enough to be seen
+        EXPECT_TRUE(scheme->d_converged.getValue());
+        if (solutions == 1) {
+            EXPECT_NEAR(v[0][0], speed, 1e-9);
+            EXPECT_EQ(scheme->d_frictionIterationsDone.getValue(), 1u);
+        } else {
+            EXPECT_NEAR(v[0][0], speed - dt * mu * normal / MASS, 1e-6);
+            EXPECT_GT(scheme->d_frictionIterationsDone.getValue(), 1u);
+            EXPECT_LT(scheme->d_frictionIterationsDone.getValue(), 30u);
+            EXPECT_LE(scheme->d_frictionChange.getValue(), 1e-9);
+        }
+    }
 }

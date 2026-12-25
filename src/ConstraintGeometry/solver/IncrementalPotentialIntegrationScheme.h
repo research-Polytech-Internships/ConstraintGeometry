@@ -10,7 +10,9 @@
 #include <sofa/simulation/integrationscheme/ImplicitIntegrationScheme.h>
 
 #include <algorithm>
+#include <cmath>
 #include <limits>
+#include <map>
 #include <vector>
 
 namespace sofa::constraintgeometry {
@@ -37,9 +39,21 @@ namespace sofa::constraintgeometry {
  *     been passed by much: the test uses the gradient of the potential, not its value).
  * The step ends when the largest component of dx is below `tolerance`, or after `maxIterations`.
  *
- * Not in IPC's list: friction, and the adaptation of the stiffness of the barrier.  A matrix that misses terms (the
- * Cosserat mapping has no geometric stiffness) makes the convergence linear instead of quadratic.  Prescribed motions
- * (written in the positions before the step) are not filtered.
+ * A friction whose normal force is frozen during the iterations (`frictionLag` of BarrierClearanceForceField) is the
+ * gradient of an energy, which the line search needs.  With `frictionIterations` > 1 the normal force is then set again
+ * from the positions reached and the step solved again, until it changes by less than `frictionTolerance` (the lagged
+ * friction of IPC): at the fixed point the normal force is that of the end of the step.
+ *
+ * Positions written between two steps (a controller that drives a base) are, by default, only a new start: they are not
+ * in the velocity of the step, so a damping proportional to the stiffness resists them as if the body had to stay, and
+ * they are not filtered.  With `prescribedMotion`, the step starts from the positions at the end of the previous one
+ * and the written motion is part of its displacement; it is applied whole if the gaps stay positive, else in parts,
+ * each one as large as the filter allows and solved before the next (`maxIterations` bounds each of these solutions).
+ * A part is about as long as the gap of the contacts it presses, so a wall that jumps by many times that costs as many
+ * solutions; what is left of the motion at the end of the step is reported and lost.
+ *
+ * Not in IPC's list: the adaptation of the stiffness of the barrier.  A matrix that misses terms (the Cosserat mapping
+ * has no geometric stiffness) makes the convergence linear instead of quadratic.
  */
 class SOFA_CONSTRAINTGEOMETRY_API IncrementalPotentialIntegrationScheme
     : public simulation::integrationscheme::ImplicitIntegrationScheme {
@@ -58,6 +72,11 @@ public:
     Data<double> d_smallestFilter;
     Data<unsigned> d_backtracks;
     Data<double> d_smallestGap;
+    Data<unsigned> d_frictionIterations;
+    Data<double> d_frictionTolerance;
+    Data<bool> d_prescribedMotion;
+    Data<unsigned> d_frictionIterationsDone;
+    Data<double> d_frictionChange;
 
     IncrementalPotentialIntegrationScheme()
         : d_maxIterations(initData(&d_maxIterations, 50u, "maxIterations", "Largest number of Newton iterations")),
@@ -80,7 +99,25 @@ public:
           d_backtracks(
               initData(&d_backtracks, 0u, "backtracks", "OUTPUT: halvings of the line search in the last step")),
           d_smallestGap(initData(&d_smallestGap, 0.0, "smallestGap",
-                                 "OUTPUT: smallest gap over the positions accepted during the last step")) {
+                                 "OUTPUT: smallest gap over the positions accepted during the last step")),
+          d_frictionIterations(initData(&d_frictionIterations, 1u, "frictionIterations",
+                                        "Largest number of solutions of the step with the frozen forces of the lagged "
+                                        "friction set again in between (1: the forces of the start of the step)")),
+          d_frictionTolerance(initData(&d_frictionTolerance, 1.0e-2, "frictionTolerance",
+                                       "The frozen forces are not set again once they change by less than this, "
+                                       "relative to the largest one")),
+          d_prescribedMotion(initData(&d_prescribedMotion, false, "prescribedMotion",
+                                      "Positions written between two steps are a motion of the step: part of its "
+                                      "velocity, and filtered like it")),
+          d_frictionIterationsDone(
+              initData(&d_frictionIterationsDone, 1u, "frictionIterationsDone", "OUTPUT: solutions of the last step")),
+          d_frictionChange(initData(&d_frictionChange, 0.0, "frictionChange",
+                                    "OUTPUT: relative change of the frozen forces after the last solution (0 if "
+                                    "frictionIterations is 1)")) {
+    }
+
+    void reset() override {
+        m_stepEnd.clear();
     }
 
     void integrate(const core::ExecParams* params, SReal dt, core::MultiVecCoordId xResult,
@@ -94,60 +131,79 @@ public:
         core::behavior::MultiVecDeriv dx(m_vop.get(), m_systemUnknown);
 
         // the positions may have been written since the last step (prescribed motion)
+        m_motions.clear();
+        if (d_prescribedMotion.getValue()) rewindPrescribedMotion();
         simulation::common::DifferentialOperations::pushforwardCoord(m_mappingGraph, m_mop->mparams, m_xResult);
         refreshPairs();
         computeRHS(true);
         double gap = smallestGap();
-        double stepGap = gap;
         if (!(gap > 0.0) && !m_crossedWarned) {
             msg_warning() << "A gap is not positive at the beginning of a step (" << gap
                           << "): such a pair is not filtered.  Reported once.";
             m_crossedWarned = true;
         }
+        if (!m_motions.empty()) applyPrescribedMotion(gap);
+        double stepGap = gap;
 
         bool converged = false;
-        unsigned iterations = 0, backtracks = 0;
-        double smallestFilter = 1.0, displacement = 0.0;
+        unsigned iterations = 0, backtracks = 0, solutions = 1;
+        double smallestFilter = 1.0, displacement = 0.0, frictionChange = 0.0;
 
-        while (!converged && iterations < d_maxIterations.getValue()) {
-            computeLHS(iterations == 0);
-            solveLinearEquation();
-            ++iterations;
+        unsigned parts = 0;
+        for (;;) {
+            for (unsigned newton = 0; !converged && newton < d_maxIterations.getValue(); ++newton) {
+                // the next part of a written motion, once the previous one is solved
+                if (!m_motions.empty() && iterations > 0 && displacement <= tolerance) {
+                    if (applyPrescribedMotion(gap) && ++parts < 1000) newton = 0;
+                    stepGap = std::min(stepGap, gap);
+                }
+                computeLHS(iterations == 0);
+                solveLinearEquation();
+                ++iterations;
 
-            displacement = infinityNorm(m_systemUnknown);
-            converged = displacement <= tolerance;
-            const double slope = dot(m_r0, m_systemUnknown);
+                displacement = infinityNorm(m_systemUnknown);
+                converged = displacement <= tolerance && m_motions.empty();
+                const double slope = dot(m_r0, m_systemUnknown);
 
-            double alpha = 1.0;
-            for (const BaseStepLimiter* limiter : m_limiters)
-                alpha = std::min(
-                    alpha, limiter->largestStep(core::ConstMultiVecDerivId(m_systemUnknown), d_keptGap.getValue()));
-            smallestFilter = std::min(smallestFilter, alpha);
+                double alpha = 1.0;
+                for (const BaseStepLimiter* limiter : m_limiters)
+                    alpha = std::min(
+                        alpha, limiter->largestStep(core::ConstMultiVecDerivId(m_systemUnknown), d_keptGap.getValue()));
+                smallestFilter = std::min(smallestFilter, alpha);
 
-            core::behavior::MultiVecCoord(m_vop.get(), m_xStart).eq(m_xResult);
-            core::behavior::MultiVecDeriv(m_vop.get(), m_displacementStart).eq(m_displacement);
+                saveStart();
 
-            bool feasible = false;
-            for (unsigned trial = 0;; ++trial) {
-                updateStatesFromLinearSolution(alpha, false);
-                evaluateTrial();
-                const double trialGap = smallestGap();
-                feasible = !(gap > 0.0) || trialGap > 0.0;
-                const bool descends = converged || dot(m_r0, m_systemUnknown) >= -slopeFraction * slope;
-                if ((feasible && descends) || trial >= d_maxLineSearch.getValue()) break;
-                restoreStart();
-                alpha *= 0.5;
-                ++backtracks;
+                bool feasible = false;
+                for (unsigned trial = 0;; ++trial) {
+                    updateStatesFromLinearSolution(alpha, false);
+                    evaluateTrial();
+                    const double trialGap = smallestGap();
+                    feasible = !(gap > 0.0) || trialGap > 0.0;
+                    const bool descends = converged || dot(m_r0, m_systemUnknown) >= -slopeFraction * slope;
+                    if ((feasible && descends) || trial >= d_maxLineSearch.getValue()) break;
+                    restoreStart();
+                    alpha *= 0.5;
+                    ++backtracks;
+                }
+                if (!feasible) {
+                    restoreStart();
+                    evaluateTrial();
+                    converged = false;
+                    msg_warning() << "No step along the Newton direction keeps the gaps positive: step abandoned";
+                    break;
+                }
+                gap = smallestGap();
+                stepGap = std::min(stepGap, gap);
             }
-            if (!feasible) {
-                restoreStart();
-                evaluateTrial();
-                converged = false;
-                msg_warning() << "No step along the Newton direction keeps the gaps positive: step abandoned";
-                break;
-            }
-            gap = smallestGap();
-            stepGap = std::min(stepGap, gap);
+
+            if (!converged || d_frictionIterations.getValue() <= 1) break;
+            frictionChange = 0.0;
+            for (BaseStepLimiter* limiter : m_limiters)
+                frictionChange = std::max(frictionChange, limiter->updateLaggedForces());
+            if (frictionChange <= d_frictionTolerance.getValue() || solutions >= d_frictionIterations.getValue()) break;
+            ++solutions;
+            converged = false;
+            computeRHS(false);
         }
 
         // v = D / h, on every state
@@ -159,6 +215,12 @@ public:
         d_smallestFilter.setValue(smallestFilter);
         d_backtracks.setValue(backtracks);
         d_smallestGap.setValue(stepGap);
+        d_frictionIterationsDone.setValue(solutions);
+        d_frictionChange.setValue(frictionChange);
+        if (!m_motions.empty())
+            msg_warning() << "A part of the motion written before the step could not be applied ("
+                          << m_motions.front().left << " of it)";
+        if (d_prescribedMotion.getValue()) recordStepEnd();
         msg_info() << (converged ? "converged" : "NOT converged") << " after " << iterations
                    << " iterations, displacement " << displacement << ", smallest filter " << smallestFilter
                    << ", smallest gap " << stepGap;
@@ -241,6 +303,7 @@ protected:
         VectorOperations::realloc(*m_vop, m_displacementStart, "ipcDisplacementStart", this, true);
         VectorOperations::realloc(*m_vop, m_velocityStart, "ipcVelocityStart", this, true);
         VectorOperations::realloc(*m_vop, m_noVelocity, "ipcNoVelocity", this, true);
+        VectorOperations::realloc(*m_vop, m_motion, "ipcMotion", this, true);
         VectorOperations::realloc(*m_vop, m_xStart, "ipcPositionStart", this, false, false);
 
         core::behavior::MultiVecDeriv(m_vop.get(), m_velocityStart).eq(vResult);
@@ -251,8 +314,154 @@ protected:
         type::vector<core::objectmodel::BaseObject*> objects;
         this->getContext()->get<core::objectmodel::BaseObject>(&objects, core::objectmodel::BaseContext::SearchDown);
         m_limiters.clear();
-        for (core::objectmodel::BaseObject* object : objects)
-            if (const auto* limiter = dynamic_cast<const BaseStepLimiter*>(object)) m_limiters.push_back(limiter);
+        m_states.clear();
+        for (core::objectmodel::BaseObject* object : objects) {
+            if (auto* limiter = dynamic_cast<BaseStepLimiter*>(object)) m_limiters.push_back(limiter);
+            if (auto* state = dynamic_cast<core::behavior::BaseMechanicalState*>(object)) m_states.push_back(state);
+        }
+    }
+
+    /// What is left to apply of the motion written in one state between two steps
+    struct Motion {
+        core::behavior::BaseMechanicalState* state = nullptr;
+        std::vector<SReal> motion;  ///< one Deriv per degree of freedom, over the whole written motion
+        double left = 1.0;          ///< fraction not applied yet
+    };
+
+    std::vector<SReal> positions(core::behavior::BaseMechanicalState* state) const {
+        std::vector<SReal> x(state->getSize() * state->getCoordDimension());
+        const core::VecCoordId id(m_xResult.getId(state).getIndex());
+        if (!x.empty()) state->copyToBuffer(x.data(), id, static_cast<unsigned>(x.size()));
+        return x;
+    }
+
+    void setPositions(core::behavior::BaseMechanicalState* state, const std::vector<SReal>& x) {
+        const core::VecCoordId id(m_xResult.getId(state).getIndex());
+        if (!x.empty()) state->copyFromBuffer(id, x.data(), static_cast<unsigned>(x.size()));
+    }
+
+    void recordStepEnd() {
+        for (core::behavior::BaseMechanicalState* state : m_states) m_stepEnd[state] = positions(state);
+    }
+
+    /// Finds the positions written since the end of the last step, and goes back to those
+    void rewindPrescribedMotion() {
+        for (core::behavior::BaseMechanicalState* state : m_states) {
+            const auto previous = m_stepEnd.find(state);
+            const std::vector<SReal> x = positions(state);
+            if (previous == m_stepEnd.end() || previous->second.size() != x.size()) continue;
+            const std::vector<SReal>& x0 = previous->second;
+            const std::size_t size = state->getSize();
+            const std::size_t nc = state->getCoordDimension(), nd = state->getDerivDimension();
+
+            Motion motion;
+            motion.state = state;
+            motion.motion.assign(size * nd, 0.0);
+            if (nc == nd) {
+                for (std::size_t i = 0; i < x.size(); i++) motion.motion[i] = x[i] - x0[i];
+            } else if (nc == 7 && nd == 6) {  // a frame: translation, then the rotation vector from x0 to x
+                for (std::size_t k = 0; k < size; k++) {
+                    const SReal* a = &x[7 * k];
+                    const SReal* b = &x0[7 * k];
+                    SReal* d = &motion.motion[6 * k];
+                    for (unsigned c = 0; c < 3; c++) d[c] = a[c] - b[c];
+                    if (std::equal(a + 3, a + 7, b + 3)) continue;
+                    // q = a_q * conjugate(b_q), as (x, y, z, w)
+                    const type::Vec3 u(a[3], a[4], a[5]), v(-b[3], -b[4], -b[5]);
+                    double w = a[6] * b[6] - type::dot(u, v);
+                    type::Vec3 q = v * a[6] + u * b[6] + cross(u, v);
+                    if (w < 0.0) {
+                        w = -w;
+                        q = -q;
+                    }
+                    const double s = q.norm();
+                    if (s > 0.0) {
+                        const type::Vec3 r = q * (2.0 * std::atan2(s, w) / s);
+                        for (unsigned c = 0; c < 3; c++) d[3 + c] = r[c];
+                    }
+                }
+            } else {
+                continue;  // unknown kind of coordinates: left as written
+            }
+            const bool still =
+                std::all_of(motion.motion.begin(), motion.motion.end(), [](SReal v) { return std::abs(v) <= 1.0e-12; });
+            if (still) continue;
+            setPositions(state, x0);
+            m_motions.push_back(std::move(motion));
+        }
+    }
+
+    /// Moves the positions by the fraction `beta` of what is left of the written motion
+    void moveAlongMotion(double beta) {
+        for (const Motion& motion : m_motions) {
+            const double part = beta * motion.left;
+            std::vector<SReal> x = positions(motion.state);
+            std::vector<SReal> d(motion.motion);
+            for (SReal& v : d) v *= part;
+            const std::size_t nc = motion.state->getCoordDimension(), nd = motion.state->getDerivDimension();
+            if (nc == nd) {
+                for (std::size_t i = 0; i < x.size(); i++) x[i] += d[i];
+            } else {
+                for (std::size_t k = 0; k < motion.state->getSize(); k++) {
+                    SReal* a = &x[7 * k];
+                    for (unsigned c = 0; c < 3; c++) a[c] += d[6 * k + c];
+                    const type::Vec3 r(d[6 * k + 3], d[6 * k + 4], d[6 * k + 5]);
+                    const double angle = r.norm();
+                    if (!(angle > 0.0)) continue;
+                    // exp(r) * q
+                    const type::Vec3 u = r * (std::sin(0.5 * angle) / angle), v(a[3], a[4], a[5]);
+                    const double uw = std::cos(0.5 * angle), vw = a[6];
+                    const type::Vec3 q = v * uw + u * vw + cross(u, v);
+                    for (unsigned c = 0; c < 3; c++) a[3 + c] = q[c];
+                    a[6] = uw * vw - type::dot(u, v);
+                }
+            }
+            setPositions(motion.state, x);
+            const core::VecDerivId id(m_displacement.getId(motion.state).getIndex());
+            if (!d.empty()) motion.state->addFromBuffer(id, d.data(), static_cast<unsigned>(d.size()));
+        }
+    }
+
+    /// Applies the largest part of the written motion that the filter and the gaps allow; false: nothing
+    bool applyPrescribedMotion(double& gap) {
+        saveStart();
+        double beta = motionFilter();
+        for (unsigned trial = 0; trial <= d_maxLineSearch.getValue(); ++trial, beta *= 0.5) {
+            moveAlongMotion(beta);
+            evaluateTrial();
+            if (!(gap > 0.0) || smallestGap() > 0.0) {
+                gap = smallestGap();
+                if (beta >= 1.0)
+                    m_motions.clear();
+                else
+                    for (Motion& motion : m_motions) motion.left *= 1.0 - beta;
+                return beta > 1.0e-3;
+            }
+            restoreStart();
+        }
+        evaluateTrial();
+        return false;
+    }
+
+    /// Fraction of what is left of the written motion that the limiters allow, to first order
+    double motionFilter() {
+        core::behavior::MultiVecDeriv(m_vop.get(), m_motion).clear();
+        for (const Motion& motion : m_motions) {
+            std::vector<SReal> d(motion.motion);
+            for (SReal& v : d) v *= motion.left;
+            const core::VecDerivId id(m_motion.getId(motion.state).getIndex());
+            if (!d.empty()) motion.state->copyFromBuffer(id, d.data(), static_cast<unsigned>(d.size()));
+        }
+        simulation::common::DifferentialOperations::pushforwardTangent(m_mappingGraph, m_mop->mparams, m_motion);
+        double alpha = 1.0;
+        for (const BaseStepLimiter* limiter : m_limiters)
+            alpha = std::min(alpha, limiter->largestStep(core::ConstMultiVecDerivId(m_motion), d_keptGap.getValue()));
+        return alpha > 0.0 ? alpha : 1.0;  // nothing allowed to first order: the check of the gaps decides
+    }
+
+    void saveStart() {
+        core::behavior::MultiVecCoord(m_vop.get(), m_xStart).eq(m_xResult);
+        core::behavior::MultiVecDeriv(m_vop.get(), m_displacementStart).eq(m_displacement);
     }
 
     void refreshPairs() {
@@ -298,9 +507,12 @@ protected:
         return m_vop->finish();
     }
 
-    core::MultiVecDerivId m_displacement, m_displacementStart, m_velocityStart, m_noVelocity;
+    core::MultiVecDerivId m_displacement, m_displacementStart, m_velocityStart, m_noVelocity, m_motion;
     core::MultiVecCoordId m_xStart;
-    std::vector<const BaseStepLimiter*> m_limiters;
+    std::vector<BaseStepLimiter*> m_limiters;
+    std::vector<core::behavior::BaseMechanicalState*> m_states;
+    std::map<core::behavior::BaseMechanicalState*, std::vector<SReal>> m_stepEnd;
+    std::vector<Motion> m_motions;
     bool m_crossedWarned = false;
 };
 

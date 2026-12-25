@@ -21,6 +21,13 @@ public:
     /// computation, leaves every positive gap above `keptFraction` of its present value.  First order in dx: the scheme
     /// checks smallestGap() again at the positions it reaches.  dx must be known on the states of the pairs.
     virtual double largestStep(core::ConstMultiVecDerivId dxId, double keptFraction) const = 0;
+
+    /// For a force that uses a value frozen during the Newton iterations (the normal force of a lagged friction): sets
+    /// it from the positions of the last force computation and returns the largest change, relative to the largest
+    /// value (0: nothing is frozen).
+    virtual double updateLaggedForces() {
+        return 0.0;
+    }
 };
 
 }  // namespace sofa::constraintgeometry

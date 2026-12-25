@@ -313,3 +313,96 @@ TEST_F(BarrierClearanceTest, TheLargestStepLeavesTheKeptFractionOfTheGap) {
     // through the axis and out on the other side
     EXPECT_NEAR(largest(Vec3(0, -1.0, 0)), 0.145, 1e-12);
 }
+
+TEST_F(BarrierClearanceTest, TangentFrictionOpposesTheSlipAroundTheAxisToo) {
+    const Configuration x;  // radius 0.095, on the y side: the tangent plane of the wall is (x, z)
+    const double normal = normalForce(0.005), friction = MU * normal;
+    const double angle = 0.05;
+    Configuration around = x;
+    around.point = Vec3(1, 0.095 * std::cos(angle), 0.095 * std::sin(angle));  // same gap, turned about the axis
+
+    load(withFriction(false));
+    force(x);
+    EXPECT_NEAR(force(around)[0][2], -normal * std::sin(angle), 1e-9 * normal);  // axial: the barrier alone
+
+    load(withFriction(false) + " frictionDirection='tangent'");
+    force(x);
+    const Forces f = force(around);
+    const Vec3 radial(0, std::cos(angle), std::sin(angle));
+    const Vec3 rubbing = f[0] + radial * normal;  // what is left once the barrier is removed
+    EXPECT_NEAR(rubbing[2], -friction, 1e-9 * normal);
+    EXPECT_NEAR(rubbing[0], 0.0, 1e-9 * normal);
+    EXPECT_NEAR(rubbing[1], 0.0, 1e-9 * normal);
+    EXPECT_NEAR((f[0] + f[1] + f[2]).norm(), 0.0, 1e-9 * normal);
+
+    Configuration oblique = x;  // slip along (3, 0, 4): the friction opposes it, with the same size
+    oblique.point += Vec3(0.003, 0, 0.004);
+    const double gap = CLEARANCE - std::hypot(0.095, 0.004), n = normalForce(gap);
+    const Forces g = force(oblique);
+    EXPECT_NEAR(g[0][0], -MU * n * 0.6, 1e-9 * n);
+    EXPECT_NEAR(g[0][2], -n * 0.004 / std::hypot(0.095, 0.004) - MU * n * 0.8, 1e-9 * n);
+}
+
+TEST_F(BarrierClearanceTest, TheSmoothingCanBeGivenAsAVelocity) {
+    load(withFriction(false) + " frictionVelocityEps='0.5'");  // dt 0.01: smoothed under a slip of 0.005
+    const Configuration x;
+    force(x);
+    Configuration moved = x;
+    moved.point[0] += 0.0025;  // half of it: 2 y/eps - (y/eps)^2 = 0.75
+    EXPECT_NEAR(force(moved)[0][0], -0.75 * MU * normalForce(0.005), 1e-9 * normalForce(0.005));
+}
+
+TEST_F(BarrierClearanceTest, TangentFrictionDerivesFromItsEnergyAndStiffness) {
+    const std::string options = withFriction(true) + " frictionDirection='tangent'";
+    for (const double slip : {4.0e-4, 5.0e-3}) {  // sticking and sliding
+        load(options);
+        const Configuration x;
+        force(x);
+        Configuration moved = x;
+        moved.point = Vec3(1.0 + slip, 0.093, 0.7 * slip);
+        moved.start = Vec3(-10, 0.0004, -0.0002);
+        moved.end = Vec3(10, -0.0003, 0.0001);
+        SCOPED_TRACE("slip " + std::to_string(slip));
+        expectGradient(moved);
+
+        // stiffness along a slip across the previous one: only the plane projector gives it
+        Configuration resting = x;
+        resting.point = Vec3(1.0 + slip, 0.095, 0);
+        const Vec3 dz(0, 0, 1);
+        const double h = 1.0e-8;
+        Configuration before = resting, after = resting;
+        before.point -= dz * h;
+        after.point += dz * h;
+        const Vec3 expected = (force(after)[0] - force(before)[0]) / (2 * h);
+        force(resting);
+        write(point, vecid::write_access::dx, {dz});
+        write(axis, vecid::write_access::dx, {Vec3(), Vec3()});
+        write(point, vecid::write_access::dforce, {Vec3()});
+        write(axis, vecid::write_access::dforce, {Vec3(), Vec3()});
+        mparams.setKFactor(1.0);
+        barrier->addDForce(&mparams, sofa::core::MultiVecDerivId(vecid::write_access::dforce),
+                           sofa::core::ConstMultiVecDerivId(vecid::read_access::dx),
+                           sofa::core::ConstMultiVecCoordId(vecid::read_access::position),
+                           sofa::core::ConstMultiVecDerivId(vecid::read_access::velocity));
+        const Vec3 df = forces(vecid::write_access::dforce)[0];
+        EXPECT_NEAR(df[2], expected[2], 1.0e-4 * std::abs(expected[2]));
+    }
+}
+
+TEST_F(BarrierClearanceTest, TheFrozenNormalForceIsSetAgainOnRequest) {
+    load(withFriction(true));
+    const Configuration x;
+    force(x);  // anchored with the gap 0.005
+    EXPECT_DOUBLE_EQ(barrier->updateLaggedForces(), 0.0);
+    Configuration moved = x;
+    moved.point = Vec3(1.05, 0.098, 0);  // gap 0.002
+    force(moved);
+    const double before = normalForce(0.005), after = normalForce(0.002);
+    EXPECT_NEAR(barrier->updateLaggedForces(), (after - before) / after, 1e-12);
+    EXPECT_NEAR(force(moved)[0][0], -MU * after, 1e-9 * after);
+
+    load(withFriction(false));  // nothing is frozen
+    force(x);
+    force(moved);
+    EXPECT_DOUBLE_EQ(barrier->updateLaggedForces(), 0.0);
+}
