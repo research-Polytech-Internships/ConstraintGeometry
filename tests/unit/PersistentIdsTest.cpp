@@ -1,4 +1,5 @@
 #include <CollisionAlgorithm/algorithm/ClosestProximityAlgorithm.h>
+#include <CollisionAlgorithm/proximity/FixedProximity.h>
 #include <CollisionAlgorithm/proximity/SweptSurfaceProximity.h>
 #include <ConstraintGeometry/constraint/ConstraintSweptSphere.h>
 #include <gtest/gtest.h>
@@ -13,7 +14,9 @@
 #include <vector>
 
 using namespace sofa::constraintgeometry;
+using sofa::collisionalgorithm::BaseProximity;
 using sofa::collisionalgorithm::ClosestProximityAlgorithm;
+using sofa::collisionalgorithm::FixedProximity;
 using sofa::collisionalgorithm::SweptSurfaceProximity;
 using sofa::core::behavior::BaseLagrangianConstraint;
 using sofa::simulation::Node;
@@ -228,6 +231,32 @@ TEST_F(PersistentIdsTest, ContactsOfTheSameElementKeepDifferentIdentifiers) {
     ASSERT_EQ(ids[0].size(), 2u);
     EXPECT_NE(ids[0][0], ids[0][1]);
     EXPECT_EQ(ids[1], ids[0]);
+}
+
+TEST_F(PersistentIdsTest, AnUnknownKindOfProximityIsFollowedOnlyAsTheSecondOne) {
+    for (const bool unknownFirst : {false, true}) {
+        doTearDown();
+        load(rodOnSquare("2 2 1  3 2 1", 1, "persistentIds='true'"));
+        std::vector<PersistentID> ids;
+        for (int i = 0; i < 2; i++) {
+            detect->doDetection();
+            auto& output = *detect->d_output.beginEdit();
+            ASSERT_EQ(output.size(), 1u);
+            const auto known = output[0].first;
+            const BaseProximity::SPtr fixed(new FixedProximity(sofa::type::Vec3(2.5, 2, 0)));
+            output.clear();
+            if (unknownFirst)
+                output.add(fixed, known);
+            else
+                output.add(known, fixed);
+            detect->d_output.endEdit();
+            constraint->processGeometricalData();
+            const Info info = ask();
+            ASSERT_EQ(info.ids.size(), 1u);
+            ids.push_back(info.ids[0]);
+        }
+        EXPECT_EQ(ids[0] == ids[1], !unknownFirst);
+    }
 }
 
 TEST_F(PersistentIdsTest, APairWithoutConstraintDoesNotShiftTheIdentifiers) {
