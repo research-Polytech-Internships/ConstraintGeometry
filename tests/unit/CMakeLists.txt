@@ -10,6 +10,7 @@ set(UNIT_TEST_SOURCES
     ResolutionTest.cpp
     InternalConstraintTest.cpp
     BarrierClearanceTest.cpp
+    BarrierContactTest.cpp
     IncrementalPotentialSchemeTest.cpp
     SweptConstraintTest.cpp
     PersistentIdsTest.cpp

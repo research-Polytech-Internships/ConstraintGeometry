@@ -51,7 +51,9 @@ set(HEADER_FILES
         ${CONSTRAINTGEOMETRY_SRC}/operations/ConstraintProximityOperation.h
 
         ${CONSTRAINTGEOMETRY_SRC}/forcefield/BarrierClearanceForceField.h
+        ${CONSTRAINTGEOMETRY_SRC}/forcefield/BarrierContactForceField.h
         ${CONSTRAINTGEOMETRY_SRC}/forcefield/BarrierFunction.h
+        ${CONSTRAINTGEOMETRY_SRC}/forcefield/BaseBarrierForceField.h
 
         ${CONSTRAINTGEOMETRY_SRC}/solver/BaseStepLimiter.h
         ${CONSTRAINTGEOMETRY_SRC}/solver/IncrementalPotentialIntegrationScheme.h

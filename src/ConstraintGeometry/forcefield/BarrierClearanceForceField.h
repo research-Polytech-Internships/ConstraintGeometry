@@ -1,28 +1,12 @@
 #pragma once
 
-#include <CollisionAlgorithm/BaseAlgorithm.h>
-#include <CollisionAlgorithm/toolbox/JacobianSink.h>
 #include <CollisionAlgorithm/toolbox/ProximityKey.h>
-#include <ConstraintGeometry/BaseNormalHandler.h>
-#include <ConstraintGeometry/config.h>
-#include <ConstraintGeometry/forcefield/BarrierFunction.h>
-#include <ConstraintGeometry/solver/BaseStepLimiter.h>
-#include <sofa/core/MechanicalParams.h>
-#include <sofa/core/behavior/BaseForceField.h>
-#include <sofa/core/behavior/BaseLocalForceFieldMatrix.h>
-#include <sofa/core/behavior/MechanicalState.h>
-#include <sofa/core/behavior/MultiMatrixAccessor.h>
-#include <sofa/defaulttype/RigidTypes.h>
-#include <sofa/defaulttype/VecTypes.h>
-#include <sofa/helper/accessor.h>
-#include <sofa/type/Mat.h>
+#include <ConstraintGeometry/forcefield/BaseBarrierForceField.h>
 
 #include <algorithm>
-#include <array>
 #include <limits>
 #include <string>
 #include <unordered_map>
-#include <vector>
 
 namespace sofa::constraintgeometry {
 
@@ -32,8 +16,7 @@ namespace sofa::constraintgeometry {
  * with radial play) with the barrier of IPC instead of a constraint: with s = clearance - distance to the axis, the
  * energy is kappa * b(s) (see clampedLogBarrier).  No force while s >= dhat.
  *
- * The force and stiffness go to the degrees of freedom of the two proximities (points or rigid frames) through their
- * Jacobian rows.  The stiffness is that of the barrier on the circle, which is positive; the terms that come from the
+ * The stiffness is that of the barrier on the circle, which is positive; the terms that come from the
  * variation of the Jacobians and of the closest point along the axis are neglected (Gauss-Newton).
  *
  * Friction (`friction` = mu > 0), along the axis: a smoothed Coulomb force.  At the first force computation of every
@@ -51,33 +34,13 @@ namespace sofa::constraintgeometry {
  * beginning of the step): along the axis and around it.  The rotation of the first body about itself is not seen: the
  * slip is that of the proximity, not of the surface around it.  `frictionVelocityEps` > 0 sets the smoothing as a
  * velocity (`frictionEps` = that velocity times the time step).
- *
- * It must be in a node under the solver that integrates both bodies, and `mechanicalStates` must list the two states.
- * When both states are mapped (points on a rigid frame, frames of a Cosserat rod), use a matrix-free linear solver
- * (CGLinearSolver): with an assembled matrix, SOFA (ec37624bc3) takes the columns of the block between the two states
- * for degrees of freedom of the first one when it builds the mapping Jacobians, and reads out of bounds.
- * Alone, nothing filters the steps of the solver by collision detection: with IncrementalPotentialIntegrationScheme,
- * which finds it as a BaseStepLimiter, the steps are limited and the gaps stay positive.
+ * See BaseBarrierForceField for the node, the states and the solvers.
  */
-class SOFA_CONSTRAINTGEOMETRY_API BarrierClearanceForceField : public core::behavior::BaseForceField,
-                                                               public BaseStepLimiter {
+class SOFA_CONSTRAINTGEOMETRY_API BarrierClearanceForceField : public BaseBarrierForceField {
 public:
-    SOFA_CLASS(BarrierClearanceForceField, core::behavior::BaseForceField);
+    SOFA_CLASS(BarrierClearanceForceField, BaseBarrierForceField);
 
-    typedef collisionalgorithm::BaseProximity BaseProximity;
-    typedef core::behavior::MechanicalState<defaulttype::Vec3Types> PointState;
-    typedef core::behavior::MechanicalState<defaulttype::Rigid3Types> FrameState;
-
-    Data<collisionalgorithm::DetectionOutput<BaseProximity, BaseProximity> > d_input;
-    core::objectmodel::SingleLink<BarrierClearanceForceField, BaseNormalHandler,
-                                  BaseLink::FLAG_STRONGLINK | BaseLink::FLAG_STOREPATH>
-        l_handler;
     Data<double> d_clearance;
-    Data<double> d_dhat;
-    Data<double> d_kappa;
-    Data<double> d_floor;
-    Data<double> d_minGap;
-    Data<int> d_numActive;
     Data<double> d_friction;
     Data<double> d_frictionEps;
     Data<bool> d_frictionLag;
@@ -87,17 +50,7 @@ public:
     Data<double> d_frictionVelocityEps;
 
     BarrierClearanceForceField()
-        : d_input(initData(&d_input, "input", "Link to detection output")),
-          l_handler(initLink("handler", "link to the normal handler that gives the axis at the second proximity")),
-          d_clearance(initData(&d_clearance, 0.1, "clearance", "Largest distance of the point to the axis")),
-          d_dhat(initData(&d_dhat, 0.01, "dhat", "The barrier acts when the gap to the clearance is below dhat")),
-          d_kappa(initData(&d_kappa, 1.0e6, "kappa",
-                           "Stiffness of the barrier (depends on the units and the loads: check minGap)")),
-          d_floor(initData(&d_floor, 0.1, "floor",
-                           "Fraction of dhat under which the barrier is continued by its second-order expansion")),
-          d_minGap(initData(&d_minGap, 0.0, "minGap",
-                            "OUTPUT: smallest gap to the clearance at the last force computation (negative: crossed)")),
-          d_numActive(initData(&d_numActive, 0, "numActive", "OUTPUT: pairs on which the barrier acts")),
+        : d_clearance(initData(&d_clearance, 0.1, "clearance", "Largest distance of the point to the axis")),
           d_friction(
               initData(&d_friction, 0.0, "friction", "Coefficient of Coulomb friction along the axis (0: none)")),
           d_frictionEps(initData(&d_frictionEps, 1.0e-3, "frictionEps",
@@ -119,12 +72,8 @@ public:
     }
 
     void init() override {
-        core::behavior::BaseForceField::init();
-        if (l_handler == NULL) msg_error() << "Cannot find the normal handler that gives the axis";
-        if (this->getMechanicalStates().empty()) msg_error() << "mechanicalStates must list the states of the pairs";
-        if (!(d_dhat.getValue() > 0.0 && d_dhat.getValue() <= d_clearance.getValue()))
-            msg_error() << "dhat must be positive and not larger than clearance";
-        if (!(d_floor.getValue() > 0.0 && d_floor.getValue() < 1.0)) msg_error() << "floor must be in (0, 1)";
+        BaseBarrierForceField::init();
+        if (!(d_dhat.getValue() <= d_clearance.getValue())) msg_error() << "dhat must not be larger than clearance";
         const std::string& direction = d_frictionDirection.getValue();
         if (direction != "axial" && direction != "tangent")
             msg_error() << "frictionDirection must be \"axial\" or \"tangent\": \"" << direction << "\"";
@@ -137,8 +86,8 @@ public:
         m_xId = xId;
         double minGap = std::numeric_limits<double>::max();
 
-        if (l_handler != NULL && !this->getMechanicalStates().empty()) {
-            const core::VecCoordId x(xId.getId(this->getMechanicalStates()[0]).getIndex());
+        if (ready()) {
+            const core::VecCoordId x = positions(xId);
             for (const auto& pair : d_input.getValue()) {
                 type::Vec3 t, r;
                 if (!offset(pair.first, pair.second, x, t, r)) continue;
@@ -148,7 +97,7 @@ public:
                 if (s >= d_dhat.getValue() || distance <= std::numeric_limits<double>::epsilon()) continue;
 
                 const type::Vec3 n = r / distance;
-                const BarrierValue b = clampedLogBarrier(s, d_dhat.getValue(), d_floor.getValue() * d_dhat.getValue());
+                const BarrierValue b = barrier(s);
                 const double kappa = d_kappa.getValue();
 
                 Term term;
@@ -159,36 +108,18 @@ public:
                         const double across = (i == j ? 1.0 : 0.0) - t[i] * t[j] - n[i] * n[j];
                         term.hessian[i][j] = kappa * (b.second * n[i] * n[j] - b.first / distance * across);
                     }
-                fillJacobian(*pair.first, *pair.second, term);
-                sortDofs(term);
-                for (const Dof& dof : term.dofs) addToState(fId, dof, project(dof, force));
-                m_terms.push_back(std::move(term));
+                addTerm(fId, *pair.first, *pair.second, force, std::move(term));
             }
         }
         d_minGap.setValue(minGap);
         d_numActive.setValue(static_cast<int>(m_terms.size()));
-        if (d_friction.getValue() > 0.0 && l_handler != NULL && !this->getMechanicalStates().empty())
-            addFriction(fId, core::VecCoordId(xId.getId(this->getMechanicalStates()[0]).getIndex()));
-    }
-
-    void addDForce(const core::MechanicalParams* mparams, core::MultiVecDerivId dfId, core::ConstMultiVecDerivId dxId,
-                   core::ConstMultiVecCoordId /*xId*/, core::ConstMultiVecDerivId /*vId*/) override {
-        const double kFactor =
-            sofa::core::mechanicalparams::kFactorIncludingRayleighDamping(mparams, this->rayleighStiffness.getValue());
-        for (const Term& term : m_terms) {
-            const type::Vec3 df = term.hessian * relativeDisplacement(term, dxId) * (-kFactor);
-            for (const Dof& dof : term.dofs) addToState(dfId, dof, project(dof, df));
-        }
-    }
-
-    double smallestGap() const override {
-        return d_minGap.getValue();
+        if (d_friction.getValue() > 0.0 && ready()) addFriction(fId, positions(xId));
     }
 
     double largestStep(core::ConstMultiVecDerivId dxId, double keptFraction) const override {
         double largest = 1.0;
-        if (l_handler == NULL || this->getMechanicalStates().empty()) return largest;
-        const core::VecCoordId x(m_xId.getId(this->getMechanicalStates()[0]).getIndex());
+        if (!ready()) return largest;
+        const core::VecCoordId x = positions(m_xId);
         for (const auto& pair : d_input.getValue()) {
             type::Vec3 t, r;
             if (!offset(pair.first, pair.second, x, t, r)) continue;
@@ -213,8 +144,8 @@ public:
 
     double updateLaggedForces() override {
         if (!(d_friction.getValue() > 0.0 && d_frictionLag.getValue())) return 0.0;
-        if (l_handler == NULL || this->getMechanicalStates().empty()) return 0.0;
-        const core::VecCoordId x(m_xId.getId(this->getMechanicalStates()[0]).getIndex());
+        if (!ready()) return 0.0;
+        const core::VecCoordId x = positions(m_xId);
         double change = 0.0, largest = 0.0;
         for (const auto& pair : d_input.getValue()) {
             if (pair.first == nullptr || pair.second == nullptr) continue;
@@ -226,38 +157,6 @@ public:
             found->second.normalForce = normal;
         }
         return largest > 0.0 ? change / largest : 0.0;
-    }
-
-    SReal getPotentialEnergy(const core::MechanicalParams* /*mparams*/,
-                             core::ConstMultiVecCoordId /*xId*/) const override {
-        return m_energy;
-    }
-
-    void buildStiffnessMatrix(core::behavior::StiffnessMatrix* matrix) override {
-        for (const Term& term : m_terms) {
-            for (const Dof& a : term.dofs) {
-                for (const Dof& b : term.dofs) {
-                    auto dfdx = matrix->getForceDerivativeIn(a.state).withRespectToPositionsIn(b.state);
-                    for (unsigned p = 0; p < a.size; p++) {
-                        for (unsigned q = 0; q < b.size; q++) {
-                            double k = 0.0;
-                            for (unsigned i = 0; i < 3; i++)
-                                for (unsigned j = 0; j < 3; j++) k += a.rows[i][p] * term.hessian[i][j] * b.rows[j][q];
-                            dfdx(a.size * a.index + p, b.size * b.index + q) += -k;
-                        }
-                    }
-                }
-            }
-        }
-    }
-
-    void buildDampingMatrix(core::behavior::DampingMatrix* /*matrix*/) override {
-    }
-
-    /// assembled through buildStiffnessMatrix only
-    void addKToMatrix(const core::MechanicalParams* /*mparams*/,
-                      const core::behavior::MultiMatrixAccessor* /*matrix*/) override {
-        msg_warning() << "addKToMatrix is not implemented: the stiffness of the barrier is missing from this matrix";
     }
 
 protected:
@@ -292,7 +191,7 @@ protected:
                 msg_warning() << "A pair has no key that lasts from one step to the next: no friction on it";
                 continue;
             }
-            const BarrierValue b = clampedLogBarrier(s, d_dhat.getValue(), d_floor.getValue() * d_dhat.getValue());
+            const BarrierValue b = barrier(s);
             Anchor anchor;
             anchor.p0 = pair.first->getPosition(x);
             anchor.q0 = pair.second->getPosition(x);
@@ -347,8 +246,6 @@ protected:
             if (first > 0.0) sliding++;
 
             Term term;
-            fillJacobian(*pair.first, *anchor.second, term);
-            sortDofs(term);
             const double around = y > 0.0 ? first / y : 2.0 / eps;  // stiffness across the slip, in the plane
             for (unsigned i = 0; i < 3; i++)
                 for (unsigned j = 0; j < 3; j++) {
@@ -359,8 +256,7 @@ protected:
                         term.hessian[i][j] = scale * second * anchor.t0[i] * anchor.t0[j];
                     }
                 }
-            for (const Dof& dof : term.dofs) addToState(fId, dof, project(dof, force));
-            m_terms.push_back(std::move(term));
+            addTerm(fId, *pair.first, *anchor.second, force, std::move(term));
         }
         d_axialForce.setValue(axial);
         d_numSliding.setValue(sliding);
@@ -372,22 +268,8 @@ protected:
         if (!offset(first, second, x, t, r)) return 0.0;
         const double s = d_clearance.getValue() - r.norm();
         if (s >= d_dhat.getValue()) return 0.0;
-        return -d_kappa.getValue() *
-               clampedLogBarrier(s, d_dhat.getValue(), d_floor.getValue() * d_dhat.getValue()).first;
+        return -d_kappa.getValue() * barrier(s).first;
     }
-
-    /// One degree of freedom (point or frame) of a pair and the three rows of the Jacobian of p_first - p_second
-    struct Dof {
-        core::behavior::BaseMechanicalState* state = nullptr;
-        unsigned index = 0;
-        unsigned size = 3;  ///< 3 for a point, 6 for a frame
-        std::array<std::array<double, 6>, 3> rows{};
-    };
-
-    struct Term {
-        std::vector<Dof> dofs;
-        type::Mat<3, 3, double> hessian;  ///< of the energy with respect to p_first - p_second
-    };
 
     /// Axis direction t at the second proximity, and offset r of the first one from the axis, normal to t
     bool offset(const BaseProximity::SPtr& first, const BaseProximity::SPtr& second, core::VecCoordId x, type::Vec3& t,
@@ -401,92 +283,9 @@ protected:
         return true;
     }
 
-    /// J dx: displacement of p_first - p_second for the displacement dx of the degrees of freedom of the pair
-    static type::Vec3 relativeDisplacement(const Term& term, core::ConstMultiVecDerivId dxId) {
-        type::Vec3 dr;
-        for (const Dof& dof : term.dofs) {
-            const std::array<double, 6> dx = readState(dxId, dof);
-            for (unsigned i = 0; i < 3; i++)
-                for (unsigned c = 0; c < 6; c++) dr[i] += dof.rows[i][c] * dx[c];
-        }
-        return dr;
-    }
-
-    static void fillJacobian(const BaseProximity& first, const BaseProximity& second, Term& term) {
-        const type::vector<type::Vec3> axes = {type::Vec3(1, 0, 0), type::Vec3(0, 1, 0), type::Vec3(0, 0, 1)};
-        collisionalgorithm::JacobianSink sink;
-        {
-            collisionalgorithm::JacobianSink::Scope scope(sink);
-            first.buildJacobianConstraint(core::MultiMatrixDerivId(), axes, 1.0, 0);
-            second.buildJacobianConstraint(core::MultiMatrixDerivId(), axes, -1.0, 0);
-        }
-        sink.rows.resize(3);
-        std::map<collisionalgorithm::DofKey, Dof> dofs;
-        for (unsigned i = 0; i < 3; i++) {
-            for (const auto& entry : sink.rows[i]) {
-                Dof& dof = dofs[entry.first];
-                dof.state = const_cast<core::behavior::BaseMechanicalState*>(entry.first.state);
-                dof.index = entry.first.index;
-                dof.size = dynamic_cast<FrameState*>(dof.state) ? 6 : 3;
-                dof.rows[i] = entry.second;
-            }
-        }
-        for (const auto& entry : dofs) term.dofs.push_back(entry.second);
-    }
-
-    /// Orders the degrees of freedom by their state in `mechanicalStates`: the order of the Jacobian sink depends on
-    /// memory addresses, which would change the round-off from one run to the next
-    void sortDofs(Term& term) const {
-        const auto& states = this->getMechanicalStates();
-        auto rank = [&states](const Dof& dof) {
-            unsigned i = 0;
-            while (i < states.size() && states[i] != dof.state) i++;
-            return std::make_pair(i, dof.index);
-        };
-        std::sort(term.dofs.begin(), term.dofs.end(),
-                  [&rank](const Dof& a, const Dof& b) { return rank(a) < rank(b); });
-    }
-
-    /// J^T v on one degree of freedom
-    static std::array<double, 6> project(const Dof& dof, const type::Vec3& v) {
-        std::array<double, 6> out{};
-        for (unsigned i = 0; i < 3; i++)
-            for (unsigned c = 0; c < 6; c++) out[c] += dof.rows[i][c] * v[i];
-        return out;
-    }
-
-    void addToState(core::MultiVecDerivId id, const Dof& dof, const std::array<double, 6>& values) {
-        if (auto* frames = dynamic_cast<FrameState*>(dof.state)) {
-            auto f = helper::getWriteAccessor(*frames->write(id.getId(frames)));
-            defaulttype::Rigid3Types::Deriv d;
-            for (unsigned c = 0; c < 6; c++) d[c] = values[c];
-            f[dof.index] += d;
-        } else if (auto* points = dynamic_cast<PointState*>(dof.state)) {
-            auto f = helper::getWriteAccessor(*points->write(id.getId(points)));
-            f[dof.index] += type::Vec3(values[0], values[1], values[2]);
-        } else {
-            msg_error() << "Unsupported mechanical state: " << dof.state->getPathName();
-        }
-    }
-
-    static std::array<double, 6> readState(core::ConstMultiVecDerivId id, const Dof& dof) {
-        std::array<double, 6> out{};
-        if (auto* frames = dynamic_cast<FrameState*>(dof.state)) {
-            const auto v = helper::getReadAccessor(*frames->read(id.getId(frames)));
-            for (unsigned c = 0; c < 6; c++) out[c] = v[dof.index][c];
-        } else if (auto* points = dynamic_cast<PointState*>(dof.state)) {
-            const auto v = helper::getReadAccessor(*points->read(id.getId(points)));
-            for (unsigned c = 0; c < 3; c++) out[c] = v[dof.index][c];
-        }
-        return out;
-    }
-
     std::unordered_map<collisionalgorithm::ProximityKey, Anchor, KeyHash> m_anchors;
     double m_anchorTime = 0.0;
     bool m_anchorsSet = false;
-    std::vector<Term> m_terms;  ///< pairs on which the barrier acts, at the last force computation
-    double m_energy = 0.0;
-    core::ConstMultiVecCoordId m_xId = core::ConstMultiVecCoordId(core::vec_id::read_access::position);
 };
 
 }  // namespace sofa::constraintgeometry
