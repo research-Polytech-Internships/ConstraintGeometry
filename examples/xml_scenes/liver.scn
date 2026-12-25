@@ -14,7 +14,7 @@
     
         
         <Node name="Liver">
-                <EulerImplicit name="EulerImplicit" rayleighMass="0.1" rayleighStiffness="0.1" />
+                <EulerImplicitIntegrationScheme name="EulerImplicit" rayleighMass="0.1" rayleighStiffness="0.1" />
                 <SparseLDLSolver template="CompressedRowSparseMatrixMat3x3d" />
 
                 <MeshGmshLoader name="loader" filename="mesh/liver.msh"/>
