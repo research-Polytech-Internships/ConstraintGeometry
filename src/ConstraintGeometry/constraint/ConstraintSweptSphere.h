@@ -65,40 +65,29 @@ public:
         return normal;
     }
 
-    void processGeometricalData() override {
-        if (!d_surfaceContact.getValue()) {
-            ConstraintUnilateral::processGeometricalData();
-            return;
-        }
-        auto& container = *d_container.beginEdit();
-        container.clear();
-        for (const auto& pair : d_input.getValue()) {
-            const BaseProximity::SPtr first = pair.first, second = pair.second;
-            if (first == nullptr || second == nullptr) continue;
-            const ConstraintNormal probe = createConstraintNormal(first, second);
-            if (probe.size() == 0) continue;
-            const type::Vec3 n = probe[0];  // from the second volume to the first one
-            auto onSurface = [](const BaseProximity::SPtr& p, const std::optional<double>& arm,
-                                const type::Vec3& direction) -> BaseProximity::SPtr {
-                const auto hermite = std::dynamic_pointer_cast<collisionalgorithm::HermiteEdgeProximity>(p);
-                if (!hermite || !arm) return p;
-                return collisionalgorithm::SweptSurfaceProximity::create(hermite, direction * *arm);
-            };
-            std::optional<double> r1, r2;
-            if (l_radius1) r1 = l_radius1->radiusAt(first);
-            if (l_radius2) r2 = l_radius2->radiusAt(second);
-            // the directions and radii are those of the centre points
-            auto normalCreator = [this, first, second](const BaseProximity::SPtr&, const BaseProximity::SPtr&) {
-                return createConstraintNormal(first, second);
-            };
-            auto resolutionCreator = [this](const BaseInternalConstraint* cst) {
-                return createConstraintResolution(cst);
-            };
-            auto constraint = InternalConstraint<BaseProximity, BaseProximity>::create(
-                onSurface(first, r1, -n), onSurface(second, r2, n), normalCreator, resolutionCreator);
-            if (constraint->size()) container.push_back(constraint);
-        }
-        d_container.endEdit();
+    InternalConstraintSPtr createInternalConstraint(const BaseProximity::SPtr& first,
+                                                    const BaseProximity::SPtr& second) const override {
+        if (!d_surfaceContact.getValue()) return ConstraintUnilateral::createInternalConstraint(first, second);
+
+        const ConstraintNormal probe = createConstraintNormal(first, second);
+        if (probe.size() == 0) return nullptr;
+        const type::Vec3 n = probe[0];  // from the second volume to the first one
+        auto onSurface = [](const BaseProximity::SPtr& p, const std::optional<double>& arm,
+                            const type::Vec3& direction) -> BaseProximity::SPtr {
+            const auto hermite = std::dynamic_pointer_cast<collisionalgorithm::HermiteEdgeProximity>(p);
+            if (!hermite || !arm) return p;
+            return collisionalgorithm::SweptSurfaceProximity::create(hermite, direction * *arm);
+        };
+        std::optional<double> r1, r2;
+        if (l_radius1) r1 = l_radius1->radiusAt(first);
+        if (l_radius2) r2 = l_radius2->radiusAt(second);
+        // the directions and radii are those of the centre points
+        auto normalCreator = [this, first, second](const BaseProximity::SPtr&, const BaseProximity::SPtr&) {
+            return createConstraintNormal(first, second);
+        };
+        auto resolutionCreator = [this](const BaseInternalConstraint* cst) { return createConstraintResolution(cst); };
+        return InternalConstraint<BaseProximity, BaseProximity>::create(
+            onSurface(first, r1, -n), onSurface(second, r2, n), normalCreator, resolutionCreator);
     }
 };
 

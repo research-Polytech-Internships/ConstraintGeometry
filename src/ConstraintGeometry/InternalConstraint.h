@@ -209,6 +209,11 @@ public:
         return m_vecNormals;
     }
 
+    /// See ConstraintNormal::alignTangents
+    void alignTangents(const type::Vec3& tangent) {
+        for (auto& normal : m_vecNormals) normal.alignTangents(tangent);
+    }
+
     unsigned getPairSize() const override {
         return m_pairs.size();
     }

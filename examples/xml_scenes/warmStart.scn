@@ -1,0 +1,54 @@
+<?xml version="1.0"?>
+<!-- A truss of springs falls on the ground and rests on it, with friction.
+     persistentIds: each contact keeps its identifier from one step to the next, so that LCPConstraintSolver starts from the
+     forces of the previous step (its option initial_guess, on by default).  Set it to "false" to compare the iterations.
+     frictionBlock: each contact also keeps its tangents, along which its friction forces are given.
+     The contacts are on the lower nodes (distance): the closest point of an edge that lies flat on the ground is not unique, it would jump from one
+     end to the other. -->
+<Node name="root" dt="0.01" gravity="0 0 -10">
+    <RequiredPlugin name="CollisionAlgorithm"/>
+    <RequiredPlugin name="ConstraintGeometry"/>
+    <RequiredPlugin name="Sofa.Component.AnimationLoop"/>
+    <RequiredPlugin name="Sofa.Component.Constraint.Lagrangian.Correction"/>
+    <RequiredPlugin name="Sofa.Component.Constraint.Lagrangian.Solver"/>
+    <RequiredPlugin name="Sofa.Component.IntegrationScheme.Backward"/>
+    <RequiredPlugin name="Sofa.Component.LinearSolver.Direct"/>
+    <RequiredPlugin name="Sofa.Component.Mass"/>
+    <RequiredPlugin name="Sofa.Component.SolidMechanics.Spring"/>
+    <RequiredPlugin name="Sofa.Component.StateContainer"/>
+    <RequiredPlugin name="Sofa.Component.Topology.Container.Dynamic"/>
+    <RequiredPlugin name="Sofa.Component.Visual"/>
+
+    <VisualStyle displayFlags="showBehaviorModels showCollisionModels showForceFields"/>
+    <FreeMotionAnimationLoop/>
+    <CollisionLoop/>
+    <LCPConstraintSolver name="solver" mu="0.3" tolerance="1e-8" maxIt="1000"/>
+
+    <Node name="truss">
+        <EulerImplicitIntegrationScheme rayleighStiffness="0.1" rayleighMass="0.1"/>
+        <SparseLDLSolver template="CompressedRowSparseMatrixMat3x3d"/>
+        <EdgeSetTopologyContainer name="topology"
+                                  position="1 5 0.3  2 5 0.3  3 5 0.3  4 5 0.3  5 5 0.3  6 5 0.3  7 5 0.3
+                                            1 5 1.3  2 5 1.3  3 5 1.3  4 5 1.3  5 5 1.3  6 5 1.3  7 5 1.3"
+                                  edges="0 1  1 2  2 3  3 4  4 5  5 6  7 8  8 9  9 10  10 11  11 12  12 13
+                                         0 7  1 8  2 9  3 10  4 11  5 12  6 13
+                                         0 8  1 9  2 10  3 11  4 12  5 13  1 7  2 8  3 9  4 10  5 11  6 12"/>
+        <MechanicalObject name="state" template="Vec3d" src="@topology"/>
+        <UniformMass totalMass="1.4"/>
+        <MeshSpringForceField stiffness="10000" damping="10"/>
+        <PointGeometry name="geometry" mstate="@state"/>
+        <LinearSolverConstraintCorrection/>
+    </Node>
+
+    <Node name="ground">
+        <TriangleSetTopologyContainer name="topology" position="0 0 0  10 0 0  0 10 0  10 10 0" triangles="0 1 2  1 3 2"/>
+        <MechanicalObject name="state" template="Vec3d" src="@topology"/>
+        <TriangleGeometry name="geometry" mstate="@state" topology="@topology"/>
+        <PhongTriangleNormalHandler name="normals" geometry="@geometry"/>
+    </Node>
+
+    <ClosestProximityAlgorithm name="detect" from="@truss/geometry" dest="@ground/geometry" distance="0.6"/>
+    <ContactDirection name="direction" handler="@ground/normals"/>
+    <ConstraintUnilateral name="contact" input="@detect.collisionOutput" directions="@direction" mu="0.3" frictionBlock="true"
+                         contactDistance="0.2" persistentIds="true"/>
+</Node>

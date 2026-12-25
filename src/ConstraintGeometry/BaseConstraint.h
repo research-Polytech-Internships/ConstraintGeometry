@@ -3,12 +3,17 @@
 #include <CollisionAlgorithm/BaseAlgorithm.h>
 #include <CollisionAlgorithm/BaseGeometry.h>
 #include <CollisionAlgorithm/BaseProximity.h>
+#include <CollisionAlgorithm/toolbox/ProximityKey.h>
 #include <ConstraintGeometry/ConstraintDirection.h>
 #include <ConstraintGeometry/ConstraintNormal.h>
 #include <ConstraintGeometry/ConstraintResponse.h>
 #include <ConstraintGeometry/InternalConstraint.h>
 #include <ConstraintGeometry/config.h>
 #include <sofa/core/behavior/BaseLagrangianConstraint.h>
+
+#include <algorithm>
+#include <utility>
+#include <vector>
 
 namespace sofa::constraintgeometry {
 
@@ -36,18 +41,24 @@ public:
     SOFA_CLASS(BaseConstraint, sofa::core::behavior::BaseLagrangianConstraint);
 
     typedef collisionalgorithm::BaseProximity BaseProximity;
+    typedef typename InternalConstraint<FIRST, SECOND>::SPtr InternalConstraintSPtr;
 
     Data<double> d_drawScale;
     Data<bool> d_draw;
     Data<collisionalgorithm::DetectionOutput<FIRST, SECOND> >
         d_input;  // THIS SHOULD BE REPLACED BY A PAIR OF CST PROXIMITY INPUT
     Data<std::vector<BaseInternalConstraint::SPtr> > d_container;
+    Data<bool> d_persistentIds;
 
     TBaseConstraint()
         : d_drawScale(initData(&d_drawScale, 1.0, "draw_scale", "draw scale")),
           d_draw(initData(&d_draw, true, "draw", "draw ")),
           d_input(initData(&d_input, "input", "Link to detection output")),
-          d_container(initData(&d_container, "internalConstraint", "Internal constraint vector")) {
+          d_container(initData(&d_container, "internalConstraint", "Internal constraint vector")),
+          d_persistentIds(initData(&d_persistentIds, false, "persistentIds",
+                                   "Give the solver an identifier per contact, kept from one step to the next, so that "
+                                   "it can start from the forces of the previous step (LCPConstraintSolver does it by "
+                                   "default)")) {
     }
 
     virtual ConstraintNormal createConstraintNormal(const typename FIRST::SPtr& first,
@@ -56,33 +67,86 @@ public:
     virtual core::behavior::ConstraintResolution* createConstraintResolution(
         const BaseInternalConstraint* cst) const = 0;
 
+    /// The constraint of a detected pair (null or of size 0: no constraint)
+    virtual InternalConstraintSPtr createInternalConstraint(const typename FIRST::SPtr& first,
+                                                            const typename SECOND::SPtr& second) const {
+        auto normalCreator = [this](const typename FIRST::SPtr& p1, const typename SECOND::SPtr& p2) {
+            return createConstraintNormal(p1, p2);
+        };
+        auto resolutionCreator = [this](const BaseInternalConstraint* cst) { return createConstraintResolution(cst); };
+        return InternalConstraint<FIRST, SECOND>::create(first, second, normalCreator, resolutionCreator);
+    }
+
+    /// Whether the result does not depend on the directions of the tangents (lines 1 and 2 of a contact): they can then
+    /// be kept from one step to the next
+    virtual bool hasFreeTangents() const {
+        return false;
+    }
+
     /*!
      * \brief processGeometricalData
      * Clears constraint container and recreates constraints
      */
-    virtual void processGeometricalData() override {
+    void processGeometricalData() override {
         auto& container = *d_container.beginEdit();
 
         container.clear();  // clear previsou constraints
+        m_contactIds.clear();
 
         auto& input = d_input.getValue();
+        const bool identify = d_persistentIds.getValue();
+        if (identify) identifyPairs();
         for (unsigned i = 0; i < input.size(); i++) {
             if (input[i].first == nullptr || input[i].second == nullptr) continue;
 
-            auto normalCreator = [this](const typename FIRST::SPtr& first, const typename SECOND::SPtr& second) {
-                return createConstraintNormal(first, second);
-            };
-            auto resolutionCreator = [this](const BaseInternalConstraint* cst) {
-                return createConstraintResolution(cst);
-            };
-
-            auto constraint = InternalConstraint<FIRST, SECOND>::create(input[i].first, input[i].second, normalCreator,
-                                                                        resolutionCreator);
-
-            if (constraint->size()) container.push_back(constraint);
+            const auto constraint = createInternalConstraint(input[i].first, input[i].second);
+            if (constraint == nullptr || constraint->size() == 0) continue;
+            container.push_back(constraint);
+            if (!identify) continue;
+            m_contactIds.push_back(m_pairIds[i]);
+            if (hasFreeTangents()) {  // otherwise the forces of the previous step would be along other directions
+                constraint->alignTangents(m_pairTangents[i]);
+                m_pairTangents[i] = constraint->getConstraintNormal()[0][1];
+            }
         }
 
         d_container.endEdit();
+    }
+
+    /*!
+     * \brief getConstraintInfo describes the contacts to the solver, with their identifiers (see `persistentIds`)
+     * Nothing is given if the contacts do not all have the same number of lines, which SOFA cannot describe.
+     */
+    void getConstraintInfo(const core::ConstraintParams* /*cParams*/, VecConstraintBlockInfo& blocks,
+                           VecPersistentID& ids) override {
+        if (m_contactIds.empty()) return;
+
+        const auto& container = d_container.getValue();
+        const unsigned size = container.front()->size();
+        for (const auto& constraint : container) {
+            if (constraint->size() != size) {
+                msg_warning() << "The contacts have different numbers of lines: no identifier is given to the solver";
+                return;
+            }
+        }
+
+        ConstraintBlockInfo info;
+        info.parent = this;
+        info.const0 = this->d_constraintIndex.getValue();
+        info.nbLines = size;
+        info.nbGroups = container.size();
+        info.hasId = true;
+        info.offsetId = ids.size();
+        blocks.push_back(info);
+        for (const PersistentID id : m_contactIds) ids.push_back(id);
+    }
+
+    void reset() override {
+        BaseConstraint::reset();
+        m_matcher.clear();
+        m_pairIds.clear();
+        m_pairTangents.clear();
+        m_contactIds.clear();
     }
 
     /*!
@@ -181,7 +245,28 @@ public:
             storeLambda(d_container.getValue()[i], cParams, res, lambda);
     }
 
-protected:
+private:
+    /// A pair that is found again since the last detection (PairMatcher) keeps its identifier and its tangent, any
+    /// other gets a new identifier
+    void identifyPairs() {
+        const std::vector<PersistentID> previous = std::move(m_pairIds);
+        const std::vector<type::Vec3> previousTangents = std::move(m_pairTangents);
+        m_matcher.update(d_input.getValue());
+        m_pairIds.clear();
+        m_pairTangents.clear();
+        for (unsigned i = 0; i < m_matcher.count(); i++) {
+            const int match = std::max(m_matcher.exactMatch(i), m_matcher.coarseMatch(i));
+            const bool isNew = match == collisionalgorithm::PairMatcher::NoMatch;
+            m_pairIds.push_back(isNew ? m_nextId++ : previous[match]);
+            m_pairTangents.push_back(isNew ? type::Vec3() : previousTangents[match]);
+        }
+    }
+
+    collisionalgorithm::PairMatcher m_matcher;
+    std::vector<PersistentID> m_pairIds;     ///< of the pairs of d_input
+    std::vector<type::Vec3> m_pairTangents;  ///< direction 1 of the last constraint of these pairs, null if none
+    std::vector<PersistentID> m_contactIds;  ///< of the constraints of the container
+    PersistentID m_nextId = 0;
 };
 
 }  // namespace sofa::constraintgeometry
