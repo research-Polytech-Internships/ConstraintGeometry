@@ -13,19 +13,22 @@ namespace sofa::constraintgeometry {
  * instead of a constraint: the energy is kappa * b(s) (see clampedLogBarrier), with s the gap.  No force while s >=
  * dhat. No friction.
  *
- * The gap is measured as ContactDirection does.  On the free side, it is the distance between the two proximities minus
- * contactDistance, and the force follows the line between them.  On the other side, the pair has crossed: the distance
- * is counted negative along the normal of the surface, so that the pair is pushed back.  The free side is the one
- * opposite to the normal of `handler`: for a triangle, the side from which its vertices turn counterclockwise.
+ * The gap is measured as ContactDirection does, except in the very plane of a face, beside it, which is on the free
+ * side here.  On the free side, it is the distance between the two proximities minus contactDistance, and the force
+ * follows the line between them.  On the other side, the pair has crossed: the distance is counted negative along the
+ * normal of the surface, so that the pair is pushed back.  The free side is the one opposite to the normal of
+ * `handler`: for a triangle, the side from which its vertices turn counterclockwise.
  *
  * The force is minus the gradient of the energy for the pairs of the last detection.  The stiffness keeps only the
  * curvature of the barrier along the line, which is positive (Gauss-Newton): it neglects the change of direction of the
  * line and, for frames, the variation of the Jacobians.
  *
  * Limits:
- * - A point that passes under the border of an open surface counts as crossed.  A smaller `distance` of the detection
- *   ignores such pairs, but only the pairs found by the detection are filtered: this distance must stay larger than
- *   contactDistance + dhat plus the motion of a step, otherwise a fast body goes through the surface.
+ * - A point that passes under the border of an open surface counts as crossed: its gap jumps from positive to negative,
+ *   so IncrementalPotentialIntegrationScheme refuses the step, and everything it integrates stops.  A smaller
+ *   `distance` of the detection ignores such pairs, but only the pairs found by the detection are filtered: this
+ *   distance must stay larger than contactDistance + dhat plus the motion of a step, otherwise a fast body goes through
+ *   the surface.
  * - Every pair adds its own barrier.  With one pair per point (ClosestProximityAlgorithm), a point in a concave corner
  *   sees one face at a time, and the Newton iterations may not converge.
  *

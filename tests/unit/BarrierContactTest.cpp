@@ -352,6 +352,23 @@ TEST_F(BarrierContactTest, BesideTheBorderTheGapIsTheDistance) {
     EXPECT_NEAR((force(x)[0] - direction * normalForce(0.005)).norm(), 0.0, 1e-9 * normalForce(0.005));
 }
 
+TEST_F(BarrierContactTest, TheRoundOffDoesNotDecideTheSideOfAPointInThePlaneOfTheFace) {
+    load(ballNearTheSurface());
+    // the triangle turned around (0, 5, 0), and the ball 1.5 away from the border x = 0
+    for (unsigned i = 1; i <= 40; i++) {
+        const Vec3 u(std::cos(0.07 * i), 0, std::sin(0.07 * i)), n(-u[2], 0, u[0]);
+        Values x = {u * -1.5 + Vec3(0, 5, 0), Vec3(), u * 10.0, Vec3(0, 10, 0)};
+        pairAt(x);
+        force(x);
+        EXPECT_NEAR(barrier->smallestGap(), 1.5 - RADIUS, 1e-9) << "turn " << i;
+        // under the plane, even by little, the point has crossed
+        x[0] -= n * 1.0e-6;
+        pairAt(x);
+        force(x);
+        EXPECT_NEAR(barrier->smallestGap(), -1.0e-6 - RADIUS, 1e-9) << "turn " << i;
+    }
+}
+
 TEST_F(BarrierContactTest, ABallFallsFreelyBesideACube) {
     // 0.02 away from the side x = 10 (twice the range of the barrier), from above the top to below the bottom
     load(movingBall(0.01, -981.0, "10.52 5 14", "0 0 0", 0.0, cube()), "dynamics");
