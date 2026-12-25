@@ -16,6 +16,7 @@ extern void registerConstraintUnilateral(sofa::core::ObjectFactory* factory);
 extern void registerConstraintBilateral(sofa::core::ObjectFactory* factory);
 extern void registerConstraintClearance(sofa::core::ObjectFactory* factory);
 extern void registerBarrierClearanceForceField(sofa::core::ObjectFactory* factory);
+extern void registerBarrierContactForceField(sofa::core::ObjectFactory* factory);
 extern void registerIncrementalPotentialIntegrationScheme(sofa::core::ObjectFactory* factory);
 extern void registerConstraintInsertion(sofa::core::ObjectFactory* factory);
 
@@ -87,6 +88,7 @@ void registerObjects(sofa::core::ObjectFactory* factory) {
     registerConstraintBilateral(factory);
     registerConstraintClearance(factory);
     registerBarrierClearanceForceField(factory);
+    registerBarrierContactForceField(factory);
     registerIncrementalPotentialIntegrationScheme(factory);
     registerConstraintInsertion(factory);
 

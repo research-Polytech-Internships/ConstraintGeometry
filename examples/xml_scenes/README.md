@@ -7,3 +7,5 @@ is `EulerImplicitIntegrationScheme` ..., and they need a Geomagic haptic plugin)
 
 Working scenes: `../../../CollisionAlgorithm/examples/NeedleInsertion.py` (needle in a gel) and
 `../../../CollisionAlgorithm/examples/RodOnSurface.py` (a flexible rod resting on a triangle surface, with friction).
+
+`barrierContact.scn` works (a string of beads held by the barrier of IPC, checked by `tests/unit/BarrierContactTest.cpp`).

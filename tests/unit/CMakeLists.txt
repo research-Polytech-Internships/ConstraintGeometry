@@ -10,6 +10,7 @@ set(UNIT_TEST_SOURCES
     ResolutionTest.cpp
     InternalConstraintTest.cpp
     BarrierClearanceTest.cpp
+    BarrierContactTest.cpp
     IncrementalPotentialSchemeTest.cpp
     SweptConstraintTest.cpp
 )
@@ -24,6 +25,7 @@ foreach(test_file ${UNIT_TEST_SOURCES})
 
     add_executable(${test_target} ${test_file})
     target_link_libraries(${test_target} Sofa.Testing Sofa.Component.StateContainer ConstraintGeometry)
+    target_compile_definitions(${test_target} PRIVATE EXAMPLES_DIR="${PROJECT_SOURCE_DIR}/examples")
 
     # A test that reaches the components through headers only may use no symbol of the plugin library. With --as-needed
     # (the default on Ubuntu) the linker then drops the dependency.
