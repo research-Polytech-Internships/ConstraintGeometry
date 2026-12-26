@@ -68,10 +68,11 @@ root.addObject("ConstraintUnilateral",
 - **ConstraintClearance** - Keeps a point within a given distance of an axis (rod inside a tube), Lagrange multipliers
 - **BarrierClearanceForceField** - The same with the barrier energy of IPC, no constraint solver
 - **BarrierContactForceField** - Contact with a surface with the same barrier energy; no friction yet.
-  Example: `examples/xml_scenes/barrierContact.scn`
+  With the links `from` and `dest`, the steps are limited by a continuous collision detection: a fast body does not go
+  through a thin wall (points carried far from a frame that turns fast excepted). Examples: `examples/xml_scenes/barrierContact.scn`, `examples/xml_scenes/thinPlate.scn` (fast beads)
 - **IncrementalPotentialIntegrationScheme** - Implicit Euler step solved as in IPC: Newton with inertia, step filter that keeps
-  the gaps of the barriers positive, line search. No adaptation of the barrier stiffness, and the filter is not a
-  conservative continuous collision detection. The barrier and the scheme go in the same node, with a matrix-free linear solver when both bodies are
+  the gaps of the barriers positive, line search. No adaptation of the barrier stiffness. The filter is a
+  continuous collision detection with `BarrierContactForceField` and its links only, an estimate to first order otherwise. The barrier and the scheme go in the same node, with a matrix-free linear solver when both bodies are
   mapped; the animation loop is `DefaultAnimationLoop`.
 - **Positions imposed by writing them before the step** (a controller that drives a base): by default they are not in the velocity of the step
   (with stiffness-proportional Rayleigh damping this compresses the first element of a rod), not filtered, and the friction of the barrier does not

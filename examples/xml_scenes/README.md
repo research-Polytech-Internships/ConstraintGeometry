@@ -11,3 +11,6 @@ Working scenes: `../../../CollisionAlgorithm/examples/NeedleInsertion.py` (needl
 `../../../CollisionAlgorithm/examples/RodOnSurface.py` (a flexible rod resting on a triangle surface, with friction).
 
 `barrierContact.scn` works (a string of beads held by the barrier of IPC, checked by `tests/unit/BarrierContactTest.cpp`).
+
+`thinPlate.scn` works (fast beads stopped by a plate 1 mm thick thanks to the continuous collision detection of the barrier, checked
+by the same test).
