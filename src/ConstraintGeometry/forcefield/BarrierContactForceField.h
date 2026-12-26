@@ -113,7 +113,7 @@ public:
         }
         d_minGap.setValue(minGap);
         d_numActive.setValue(static_cast<int>(m_terms.size()));
-        if (d_friction.getValue() > 0.0 && ready()) addFriction(fId, positions(xId));
+        if (ready()) addFriction(fId, positions(xId));
     }
 
     double largestStep(core::ConstMultiVecDerivId dxId, double keptFraction) const override {

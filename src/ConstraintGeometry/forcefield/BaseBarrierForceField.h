@@ -127,6 +127,11 @@ public:
             msg_error() << "frictionEps (or frictionVelocityEps) must be positive";
     }
 
+    void reset() override {
+        core::behavior::BaseForceField::reset();
+        clearAnchors();
+    }
+
     void addDForce(const core::MechanicalParams* mparams, core::MultiVecDerivId dfId, core::ConstMultiVecDerivId dxId,
                    core::ConstMultiVecCoordId /*xId*/, core::ConstMultiVecDerivId /*vId*/) override {
         const double kFactor =
@@ -235,6 +240,12 @@ protected:
         return velocity > 0.0 ? velocity * this->getContext()->getDt() : d_frictionEps.getValue();
     }
 
+    void clearAnchors() {
+        m_anchors.clear();
+        m_anchorsOf.clear();
+        m_anchorsSet = false;
+    }
+
     /// Records the pairs, once per time step (at the first force computation of the step)
     void refreshAnchors(core::VecCoordId x) {
         const double time = this->getContext()->getTime();
@@ -242,14 +253,14 @@ protected:
         const bool touching = std::any_of(m_anchors.begin(), m_anchors.end(),
                                           [](const Anchor& anchor) { return anchor.normalForce > 0.0; });
         if (touching && m_frictionCalls == 1 && !m_singleCallWarned) {
-            msg_warning()
-                << "The friction was computed only once in a step: it needs a scheme that iterates "
-                   "(IncrementalPotentialIntegrationScheme), else it holds without any bound.  Reported once.";
+            msg_warning() << "The friction was computed only once in a step.  If the scheme does not iterate "
+                             "(EulerImplicitIntegrationScheme), it holds without any bound: use "
+                             "IncrementalPotentialIntegrationScheme.  Nothing is wrong if the scheme iterates and the "
+                             "bodies were already in equilibrium.  Reported once.";
             m_singleCallWarned = true;
         }
         m_frictionCalls = 0;
-        m_anchors.clear();
-        m_anchorsOf.clear();
+        clearAnchors();
         m_anchorTime = time;
         m_anchorsSet = true;
         for (const auto& pair : d_input.getValue()) {
@@ -293,15 +304,19 @@ protected:
         return best;
     }
 
-    /// Smoothed Coulomb friction (see the class): force, stiffness and potential of the recorded pairs
+    /// Smoothed Coulomb friction (see the class), if there is a coefficient: force, stiffness and potential of the
+    /// recorded pairs
     void addFriction(core::MultiVecDerivId fId, core::VecCoordId x) {
-        refreshAnchors(x);
+        if (d_friction.getValue() > 0.0)
+            refreshAnchors(x);
+        else
+            clearAnchors();
         ++m_frictionCalls;
         for (Anchor& anchor : m_anchors) anchor.friction = type::Vec3();
         int sliding = 0;
         if (d_frictionLag.getValue()) {
             for (Anchor& anchor : m_anchors) sliding += addFriction(fId, x, anchor, anchor.normalForce);
-        } else {
+        } else if (!m_anchors.empty()) {
             for (const auto& pair : d_input.getValue()) {
                 Contact c;
                 const std::size_t i = findAnchor(pair.first, x);

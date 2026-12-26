@@ -80,7 +80,7 @@ public:
         }
         d_minGap.setValue(minGap);
         d_numActive.setValue(static_cast<int>(m_terms.size()));
-        if (d_friction.getValue() > 0.0 && ready()) {
+        if (ready()) {
             addFriction(fId, positions(xId));
             double axial = 0.0;
             for (const Anchor& anchor : m_anchors) axial += dot(anchor.friction, anchor.t0);

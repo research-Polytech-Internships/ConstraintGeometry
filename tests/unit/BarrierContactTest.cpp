@@ -619,6 +619,8 @@ TEST_F(BarrierContactTest, SlidingFrictionIsMuTimesTheNormalForceAgainstTheSlip)
         const Vec3 expected(-0.6 * MU * normal, -0.8 * MU * normal, normal);
         EXPECT_NEAR((f[0] - expected).norm(), 0.0, 1e-9 * normal);
         EXPECT_NEAR((f[0] + f[1] + f[2] + f[3]).norm(), 0.0, 1e-9 * normal);
+        const Vec3 total = barrier->d_frictionForce.getValue();
+        EXPECT_NEAR((total - Vec3(expected[0], expected[1], 0)).norm(), 0.0, 1e-9 * normal);
 
         // the surface goes the same way: no slip between them
         for (unsigned i = 1; i < 4; i++) x[i] += Vec3(0.3, 0.4, 0);
@@ -730,7 +732,7 @@ TEST_F(BarrierContactTest, AContactThatRunsAlongAnEdgeIsNotASlip) {
 TEST_F(BarrierContactTest, EachContactOfAnEdgeHasItsOwnSlip) {
     for (const bool lag : {true, false}) {
         SCOPED_TRACE(lag ? "lagged" : "current normal force");
-        load(edgeNearTheSurface("2 5 0.505  4 5 0.505", "projective='false' samples='2'", friction(lag)));
+        load(edgeNearTheSurface("2 5 0.504  4 5 0.507", "projective='false' samples='2'", friction(lag)));
         triangle->prepareDetection();
         detect->doDetection();
         ASSERT_EQ(detect->d_output.getValue().size(), 2u);
@@ -746,6 +748,10 @@ TEST_F(BarrierContactTest, EachContactOfAnEdgeHasItsOwnSlip) {
             x[1] -= Vec3(0, 0.5, 0);
         }
         detect->doDetection();
+        if (lag) {
+            addForce();
+            EXPECT_NEAR(barrier->updateLaggedForces(), 0.0, 1e-6);  // each contact keeps its own normal force
+        }
         {
             auto f = sofa::helper::getWriteOnlyAccessor(*ball->write(vecid::write_access::force));
             f.resize(2);
@@ -754,11 +760,79 @@ TEST_F(BarrierContactTest, EachContactOfAnEdgeHasItsOwnSlip) {
         addForce();
         const auto f =
             sofa::helper::getReadAccessor(*ball->read(sofa::core::ConstVecDerivId(vecid::read_access::force)));
-        // two opposite forces MU N at the quarters: each end gets (3/4 - 1/4) of one of them
-        const double expected = 0.5 * MU * normalForce(0.005);
-        EXPECT_NEAR(f[0][1], -expected, 1e-9 * expected);
-        EXPECT_NEAR(f[1][1], expected, 1e-9 * expected);
+        // the contacts are at the quarters, and slide in opposite directions
+        const double first = MU * normalForce(0.00475), second = MU * normalForce(0.00625);
+        EXPECT_NEAR(f[0][1], -0.75 * first + 0.25 * second, 1e-6 * first);
+        EXPECT_NEAR(f[1][1], -0.25 * first + 0.75 * second, 1e-6 * first);
     }
+}
+
+TEST_F(BarrierContactTest, LaggedFrictionKeepsThePairsOfTheStartOfTheStepUntilItsForcesAreSetAgain) {
+    for (const bool lag : {true, false}) {
+        SCOPED_TRACE(lag ? "lagged" : "current normal force");
+        load(ballNearTheSurface(friction(lag)));
+        pairAt(REST);
+        force(REST);
+        Values x = REST;
+        x[0] += Vec3(0.3, 0, 0);
+        write(vecid::write_access::position, x);
+        detect->d_distance.setValue(0.1);  // the detection loses the pair during the step
+        detect->doDetection();
+        ASSERT_EQ(detect->d_output.getValue().size(), 0u);
+        const double normal = normalForce(0.005);
+        EXPECT_NEAR((force(x)[0] - Vec3(lag ? -MU * normal : 0.0, 0, 0)).norm(), 0.0, 1e-9 * normal);
+        EXPECT_EQ(barrier->updateLaggedForces(), lag ? 1.0 : 0.0);
+        EXPECT_EQ(force(x)[0], Vec3());
+    }
+}
+
+TEST_F(BarrierContactTest, ContactsThatAppearOnAnElementAddUpOnItsRecordedOne) {
+    for (const bool lag : {true, false}) {
+        SCOPED_TRACE(lag ? "lagged" : "current normal force");
+        load(edgeNearTheSurface("2 5 0.504  4 5 0.507", "projective='false' samples='1'", friction(lag)));
+        triangle->prepareDetection();
+        detect->doDetection();
+        const auto addForce = [this] {
+            barrier->addForce(&mparams, sofa::core::MultiVecDerivId(vecid::write_access::force),
+                              sofa::core::ConstMultiVecCoordId(vecid::read_access::position),
+                              sofa::core::ConstMultiVecDerivId(vecid::read_access::velocity));
+        };
+        addForce();
+        {
+            auto x = sofa::helper::getWriteAccessor(*ball->write(vecid::write_access::position));
+            for (Vec3& end : x) end += Vec3(0, 0.5, 0);
+        }
+        detect->d_samples.setValue(2);
+        detect->doDetection();
+        ASSERT_EQ(detect->d_output.getValue().size(), 2u);
+        addForce();
+        if (lag) {
+            EXPECT_GT(barrier->updateLaggedForces(), 0.1);
+            addForce();
+        }
+        const double expected = -MU * (normalForce(0.00475) + normalForce(0.00625));
+        EXPECT_NEAR(barrier->d_frictionForce.getValue()[1], expected, -1e-6 * expected);
+    }
+}
+
+TEST_F(BarrierContactTest, NothingIsLeftOfTheFrictionAfterAResetOrWithoutCoefficient) {
+    load(ballNearTheSurface(friction(false)));
+    pairAt(REST);
+    force(REST);
+    Values x = REST;
+    x[0] += Vec3(0.3, 0, 0);
+    pairAt(x);
+    ASSERT_LT(force(x)[0][0], 0.0);
+    barrier->reset();  // the time is the same, but it is another step
+    EXPECT_NEAR(force(x)[0][0], 0.0, 1e-9 * normalForce(0.005));
+
+    pairAt(REST);
+    ASSERT_GT(force(REST)[0][0], 0.0);
+    ASSERT_EQ(barrier->d_numSliding.getValue(), 1);
+    barrier->d_friction.setValue(0.0);
+    EXPECT_EQ(force(REST)[0][0], 0.0);
+    EXPECT_EQ(barrier->d_numSliding.getValue(), 0);
+    EXPECT_EQ(barrier->d_frictionForce.getValue(), Vec3());
 }
 
 TEST_F(BarrierContactTest, ABlockHoldsOnASlopeUnderTheAngleOfFriction) {
