@@ -40,7 +40,7 @@ namespace sofa::constraintgeometry {
  *     been passed by much: the test uses the gradient of the potential, not its value).
  * The step ends when the largest component of dx is below `tolerance`, or after `maxIterations`.
  *
- * A friction whose normal force is frozen during the iterations (`frictionLag` of BarrierClearanceForceField) is the
+ * A friction whose normal force is frozen during the iterations (`frictionLag` of BaseBarrierForceField) is the
  * gradient of an energy, which the line search needs.  With `frictionIterations` > 1 the normal force is then set again
  * from the positions reached and the step solved again, until it changes by less than `frictionTolerance` (the lagged
  * friction of IPC): at the fixed point the normal force is that of the end of the step.

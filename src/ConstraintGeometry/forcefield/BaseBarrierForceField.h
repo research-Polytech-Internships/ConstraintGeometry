@@ -2,6 +2,7 @@
 
 #include <CollisionAlgorithm/BaseAlgorithm.h>
 #include <CollisionAlgorithm/toolbox/JacobianSink.h>
+#include <CollisionAlgorithm/toolbox/ProximityKey.h>
 #include <ConstraintGeometry/BaseNormalHandler.h>
 #include <ConstraintGeometry/config.h>
 #include <ConstraintGeometry/forcefield/BarrierFunction.h>
@@ -18,7 +19,9 @@
 
 #include <algorithm>
 #include <array>
+#include <limits>
 #include <map>
+#include <unordered_map>
 #include <utility>
 #include <vector>
 
@@ -26,9 +29,32 @@ namespace sofa::constraintgeometry {
 
 /*!
  * \brief The BaseBarrierForceField class
- * What the barriers between the two proximities of a pair have in common: the parameters of the barrier, and the way
- * from a force and a stiffness in space to the degrees of freedom of the proximities (points or rigid frames), through
- * their Jacobian rows.  A subclass measures the gap of a pair, and gives the force and the stiffness to `addTerm`.
+ * What the barriers between the two proximities of a pair have in common: the parameters of the barrier, the friction,
+ * and the way from a force and a stiffness in space to the degrees of freedom of the proximities (points or rigid
+ * frames), through their Jacobian rows.  A subclass measures the gap of a pair (`contact`), and gives the force and the
+ * stiffness to `addTerm`.
+ *
+ * Friction (`friction` = mu > 0): a smoothed Coulomb force.  At the first force computation of every time step each
+ * pair is recorded: its two proximities, kept as material points of the two bodies.  The slip of the step is the change
+ * of their offset, in the plane tangent to the contact at the beginning of the step (or along the axis only, see
+ * BarrierClearanceForceField).  A contact that runs along an element without any motion of the bodies is not a slip.
+ * The friction force is mu times the normal force of the barrier times a function of the slip that is quadratic below
+ * `frictionEps` and constant above it (no jump at zero slip, positive Hessian).
+ * - With `frictionLag`, the pairs and the normal forces are those of the beginning of the step, as in IPC: the friction
+ *   is the gradient of an energy.  IncrementalPotentialIntegrationScheme can set the normal forces again within the
+ *   step (`frictionIterations`).
+ * - Without it, the pairs and the normal forces are those of the position tried.  The variation of the normal force is
+ *   left out of the stiffness, which stays symmetric: the iteration is a fixed point in the normal force, which
+ *   converges at a rate of the order of mu.
+ * The pairs are matched with those of the beginning of the step by their first proximity (ProximityKey, then the
+ * nearest).  A pair that the detection did not see at the beginning of the step has no friction until the next one: the
+ * distance of the detection must be larger than the motion in a step.
+ * `frictionVelocityEps` > 0 sets the smoothing as a velocity (`frictionEps` = that velocity times the time step).
+ * A body held by the friction still creeps, by less than `frictionEps` per step.
+ * The slip is that of the proximities: the rotation of a rod about itself, or the rolling of a ball, is not seen.
+ * The friction needs a solver that computes the force several times per step (IncrementalPotentialIntegrationScheme, a
+ * Newton-Raphson scheme): in the single computation of EulerImplicitIntegrationScheme the slip is zero, and the
+ * friction is only a viscous resistance, without any bound (a warning says so).
  *
  * It must be in a node under the solver that integrates both bodies, and `mechanicalStates` must list the two states.
  * When both states are mapped (points on a rigid frame, frames of a Cosserat rod), use a matrix-free linear solver
@@ -55,6 +81,12 @@ public:
     Data<double> d_floor;
     Data<double> d_minGap;
     Data<int> d_numActive;
+    Data<double> d_friction;
+    Data<double> d_frictionEps;
+    Data<bool> d_frictionLag;
+    Data<double> d_frictionVelocityEps;
+    Data<int> d_numSliding;
+    Data<type::Vec3> d_frictionForce;
 
     BaseBarrierForceField()
         : d_input(initData(&d_input, "input", "Link to detection output")),
@@ -67,7 +99,21 @@ public:
                            "Fraction of dhat under which the barrier is continued by its second-order expansion")),
           d_minGap(initData(&d_minGap, 0.0, "minGap",
                             "OUTPUT: smallest gap at the last force computation (negative: crossed)")),
-          d_numActive(initData(&d_numActive, 0, "numActive", "OUTPUT: pairs on which the barrier acts")) {
+          d_numActive(initData(&d_numActive, 0, "numActive", "OUTPUT: pairs on which the barrier acts")),
+          d_friction(initData(&d_friction, 0.0, "friction", "Coefficient of Coulomb friction (0: none)")),
+          d_frictionEps(initData(&d_frictionEps, 1.0e-3, "frictionEps",
+                                 "Slip over a step under which the friction is smoothed (length unit of the scene)")),
+          d_frictionLag(
+              initData(&d_frictionLag, false, "frictionLag",
+                       "Friction on the normal force of the beginning of the step (as IPC does, one fixed-point "
+                       "iteration per step), not on the force at the position tried")),
+          d_frictionVelocityEps(initData(&d_frictionVelocityEps, 0.0, "frictionVelocityEps",
+                                         "If positive, the friction is smoothed under this slip velocity (frictionEps "
+                                         "is then this velocity times the time step)")),
+          d_numSliding(
+              initData(&d_numSliding, 0, "numSliding", "OUTPUT: pairs with a friction force (last computation)")),
+          d_frictionForce(initData(&d_frictionForce, "frictionForce",
+                                   "OUTPUT: sum of the friction forces on the first proximities")) {
     }
 
     void init() override {
@@ -76,6 +122,14 @@ public:
         if (this->getMechanicalStates().empty()) msg_error() << "mechanicalStates must list the states of the pairs";
         if (!(d_dhat.getValue() > 0.0)) msg_error() << "dhat must be positive";
         if (!(d_floor.getValue() > 0.0 && d_floor.getValue() < 1.0)) msg_error() << "floor must be in (0, 1)";
+        if (d_friction.getValue() < 0.0) msg_error() << "friction must not be negative";
+        if (d_friction.getValue() > 0.0 && !(slipEps() > 0.0))
+            msg_error() << "frictionEps (or frictionVelocityEps) must be positive";
+    }
+
+    void reset() override {
+        core::behavior::BaseForceField::reset();
+        clearAnchors();
     }
 
     void addDForce(const core::MechanicalParams* mparams, core::MultiVecDerivId dfId, core::ConstMultiVecDerivId dxId,
@@ -90,6 +144,24 @@ public:
 
     double smallestGap() const override {
         return d_minGap.getValue();
+    }
+
+    double updateLaggedForces() override {
+        if (!(d_friction.getValue() > 0.0 && d_frictionLag.getValue()) || !ready()) return 0.0;
+        const core::VecCoordId x = positions(m_xId);
+        std::vector<double> forces(m_anchors.size(), 0.0);
+        for (const auto& pair : d_input.getValue()) {
+            Contact c;
+            const std::size_t i = findAnchor(pair.first, x);
+            if (i < m_anchors.size() && contact(pair.first, pair.second, x, c)) forces[i] += c.force;
+        }
+        double change = 0.0, largest = 0.0;
+        for (std::size_t i = 0; i < m_anchors.size(); i++) {
+            change = std::max(change, std::abs(forces[i] - m_anchors[i].normalForce));
+            largest = std::max({largest, forces[i], m_anchors[i].normalForce});
+            m_anchors[i].normalForce = forces[i];
+        }
+        return largest > 0.0 ? change / largest : 0.0;
     }
 
     SReal getPotentialEnergy(const core::MechanicalParams* /*mparams*/,
@@ -137,6 +209,168 @@ protected:
         std::vector<Dof> dofs;
         type::Mat<3, 3, double> hessian;  ///< of the energy with respect to p_first - p_second
     };
+
+    /// What the friction needs to know of a pair at some positions
+    struct Contact {
+        type::Vec3 normal;  ///< of the wall, a unit vector (zero: no tangent plane, the slip is counted along the axis)
+        type::Vec3 axis;    ///< direction of the slip when it is not counted in the tangent plane
+        double force = 0.0;  ///< of the barrier, along the normal (0 out of its range)
+    };
+
+    /// A pair at the beginning of the step: its proximities (material points of the two bodies) and their positions
+    struct Anchor {
+        BaseProximity::SPtr first, second;
+        type::Vec3 p0, q0, n0, t0;
+        double normalForce = 0.0;
+        type::Vec3 friction;  ///< OUTPUT of addFriction: force on the first proximity
+    };
+
+    /// Measures a pair; false if it cannot be
+    virtual bool contact(const BaseProximity::SPtr& first, const BaseProximity::SPtr& second, core::VecCoordId x,
+                         Contact& c) const = 0;
+
+    /// The friction opposes the whole slip in the tangent plane, not only its part along the axis
+    virtual bool frictionInPlane() const {
+        return true;
+    }
+
+    /// Slip over a step under which the friction is smoothed
+    double slipEps() const {
+        const double velocity = d_frictionVelocityEps.getValue();
+        return velocity > 0.0 ? velocity * this->getContext()->getDt() : d_frictionEps.getValue();
+    }
+
+    void clearAnchors() {
+        m_anchors.clear();
+        m_anchorsOf.clear();
+        m_anchorsSet = false;
+    }
+
+    /// Records the pairs, once per time step (at the first force computation of the step)
+    void refreshAnchors(core::VecCoordId x) {
+        const double time = this->getContext()->getTime();
+        if (m_anchorsSet && time == m_anchorTime) return;
+        const bool touching = std::any_of(m_anchors.begin(), m_anchors.end(),
+                                          [](const Anchor& anchor) { return anchor.normalForce > 0.0; });
+        if (touching && m_frictionCalls == 1 && !m_singleCallWarned) {
+            msg_warning() << "The friction was computed only once in a step.  If the scheme does not iterate "
+                             "(EulerImplicitIntegrationScheme), it holds without any bound: use "
+                             "IncrementalPotentialIntegrationScheme.  Nothing is wrong if the scheme iterates and the "
+                             "bodies were already in equilibrium.  Reported once.";
+            m_singleCallWarned = true;
+        }
+        m_frictionCalls = 0;
+        clearAnchors();
+        m_anchorTime = time;
+        m_anchorsSet = true;
+        for (const auto& pair : d_input.getValue()) {
+            Contact c;
+            if (!contact(pair.first, pair.second, x, c)) continue;
+            const collisionalgorithm::ProximityKey key = collisionalgorithm::ProximityKey::make(pair.first);
+            if (!key.valid()) {
+                msg_warning() << "A pair has no key that lasts from one step to the next: no friction on it";
+                continue;
+            }
+            Anchor anchor;
+            anchor.first = pair.first->copy();
+            anchor.second = pair.second->copy();
+            anchor.p0 = pair.first->getPosition(x);
+            anchor.q0 = pair.second->getPosition(x);
+            anchor.n0 = c.normal;
+            anchor.t0 = c.axis;
+            anchor.normalForce = c.force;
+            m_anchorsOf[key].push_back(m_anchors.size());
+            m_anchors.push_back(std::move(anchor));
+        }
+    }
+
+    /// Among the pairs of the beginning of the step on the same element, the one whose first proximity is the nearest
+    /// (the number of anchors if there is none)
+    std::size_t findAnchor(const BaseProximity::SPtr& first, core::VecCoordId x) const {
+        std::size_t best = m_anchors.size();
+        if (first == nullptr) return best;
+        const auto found = m_anchorsOf.find(collisionalgorithm::ProximityKey::make(first));
+        if (found == m_anchorsOf.end()) return best;
+        if (found->second.size() == 1) return found->second.front();
+        const type::Vec3 p = first->getPosition(x);
+        double nearest = std::numeric_limits<double>::max();
+        for (const std::size_t i : found->second) {
+            const double d = (m_anchors[i].first->getPosition(x) - p).norm2();
+            if (d < nearest) {
+                nearest = d;
+                best = i;
+            }
+        }
+        return best;
+    }
+
+    /// Smoothed Coulomb friction (see the class), if there is a coefficient: force, stiffness and potential of the
+    /// recorded pairs
+    void addFriction(core::MultiVecDerivId fId, core::VecCoordId x) {
+        if (d_friction.getValue() > 0.0)
+            refreshAnchors(x);
+        else
+            clearAnchors();
+        ++m_frictionCalls;
+        for (Anchor& anchor : m_anchors) anchor.friction = type::Vec3();
+        int sliding = 0;
+        if (d_frictionLag.getValue()) {
+            for (Anchor& anchor : m_anchors) sliding += addFriction(fId, x, anchor, anchor.normalForce);
+        } else if (!m_anchors.empty()) {
+            for (const auto& pair : d_input.getValue()) {
+                Contact c;
+                const std::size_t i = findAnchor(pair.first, x);
+                if (i < m_anchors.size() && contact(pair.first, pair.second, x, c))
+                    sliding += addFriction(fId, x, m_anchors[i], c.force);
+            }
+        }
+        type::Vec3 total;
+        for (const Anchor& anchor : m_anchors) total += anchor.friction;
+        d_numSliding.setValue(sliding);
+        d_frictionForce.setValue(total);
+    }
+
+    /// Friction of one recorded pair under a normal force; true if it is not zero
+    bool addFriction(core::MultiVecDerivId fId, core::VecCoordId x, Anchor& anchor, double normal) {
+        if (!(normal > 0.0)) return false;
+        const double eps = slipEps();
+        const type::Vec3 change =
+            (anchor.first->getPosition(x) - anchor.second->getPosition(x)) - (anchor.p0 - anchor.q0);
+        const bool plane = frictionInPlane() && anchor.n0.norm2() > 0.0;
+        const type::Vec3 slip = change - anchor.n0 * dot(change, anchor.n0);  // in the plane tangent to the wall
+        const double u = dot(change, anchor.t0), y = plane ? slip.norm() : std::abs(u);
+        double value, first, second;  // of the smoothed norm of the slip
+        if (y < eps) {
+            value = y * y / eps - y * y * y / (3.0 * eps * eps);
+            first = 2.0 * y / eps - y * y / (eps * eps);
+            second = 2.0 / eps - 2.0 * y / (eps * eps);
+        } else {
+            value = y - eps / 3.0;
+            first = 1.0;
+            second = 0.0;
+        }
+        const double scale = d_friction.getValue() * normal;
+        m_energy += scale * value;
+        type::Vec3 e;  // direction of a slip in the tangent plane
+        if (plane && y > 0.0) e = slip / y;
+        const type::Vec3 force = plane ? e * (-scale * first)  // on the first proximity
+                                       : anchor.t0 * (-scale * first * (u >= 0.0 ? 1.0 : -1.0));
+
+        Term term;
+        const double around = y > 0.0 ? first / y : 2.0 / eps;  // stiffness across the slip, in the plane
+        for (unsigned i = 0; i < 3; i++)
+            for (unsigned j = 0; j < 3; j++) {
+                if (plane) {
+                    const double projector = (i == j ? 1.0 : 0.0) - anchor.n0[i] * anchor.n0[j];
+                    term.hessian[i][j] = scale * (second * e[i] * e[j] + around * (projector - e[i] * e[j]));
+                } else {
+                    term.hessian[i][j] = scale * second * anchor.t0[i] * anchor.t0[j];
+                }
+            }
+        addTerm(fId, *anchor.first, *anchor.second, force, std::move(term));
+        anchor.friction += force;
+        return first > 0.0;
+    }
 
     bool ready() const {
         return l_handler != NULL && !this->getMechanicalStates().empty();
@@ -241,7 +475,19 @@ protected:
         return out;
     }
 
-    std::vector<Term> m_terms;  ///< pairs on which the barrier acts, at the last force computation
+    struct KeyHash {
+        std::size_t operator()(const collisionalgorithm::ProximityKey& key) const {
+            return key.hash();
+        }
+    };
+
+    std::vector<Anchor> m_anchors;  ///< in the order of the pairs
+    std::unordered_map<collisionalgorithm::ProximityKey, std::vector<std::size_t>, KeyHash> m_anchorsOf;
+    double m_anchorTime = 0.0;
+    bool m_anchorsSet = false;
+    unsigned m_frictionCalls = 0;  ///< since the pairs were recorded
+    bool m_singleCallWarned = false;
+    std::vector<Term> m_terms;  ///< pairs on which the barrier or the friction acts, at the last force computation
     double m_energy = 0.0;
     core::ConstMultiVecCoordId m_xId = core::ConstMultiVecCoordId(core::vec_id::read_access::position);
 };

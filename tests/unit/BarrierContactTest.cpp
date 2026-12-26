@@ -56,12 +56,12 @@ std::string surface(const std::string& more = "") {
 }
 
 /// A ball (a point and its radius) near the triangle, without solver
-std::string ballNearTheSurface() {
+std::string ballNearTheSurface(const std::string& more = "") {
     return "<Node name='root' gravity='0 0 0' dt='0.01'>" + surface() +
            "<Node name='ball'><MechanicalObject name='state' template='Vec3d' position='2 5 0.505'/>"
            "<PointGeometry name='geometry' mstate='@state'/></Node>"
            "<ClosestProximityAlgorithm name='detect' from='@ball/geometry' dest='@surface/geometry' distance='1e6'/>" +
-           component("@detect.collisionOutput", "@ball/state @surface/state") + "</Node>";
+           component("@detect.collisionOutput", "@ball/state @surface/state", more) + "</Node>";
 }
 
 /// A ball of mass MASS that moves above the fixed triangle, integrated by the scheme of IPC
@@ -130,6 +130,72 @@ struct Entries : sofa::core::behavior::StiffnessMatrixAccumulator {
     }
 };
 
+constexpr double MU = 0.5, EPS = 1.0e-3;
+
+std::string friction(bool lag, const std::string& more = "") {
+    std::stringstream options;
+    options << "friction='" << MU << "' frictionEps='" << EPS << "' frictionLag='" << (lag ? "true" : "false") << "' "
+            << more;
+    return options.str();
+}
+
+/// The gap at which the barrier gives this force
+double gapUnder(double force) {
+    double low = FLOOR * DHAT, high = DHAT;  // the force of the barrier decreases from low to high
+    for (unsigned i = 0; i < 200; i++) {
+        const double middle = 0.5 * (low + high);
+        (normalForce(middle) > force ? low : high) = middle;
+    }
+    return low;
+}
+
+/// An edge near the triangle, without solver; `options` for the detection
+std::string edgeNearTheSurface(const std::string& positions, const std::string& options, const std::string& more) {
+    return "<Node name='root' gravity='0 0 0' dt='0.01'>" + surface() +
+           "<Node name='ball'><EdgeSetTopologyContainer name='topology' position='" + positions +
+           "' edges='0 1'/><MechanicalObject name='state' template='Vec3d' position='" + positions +
+           "'/><EdgeGeometry name='geometry' mstate='@state' topology='@topology'/></Node>"
+           "<ClosestProximityAlgorithm name='detect' from='@ball/geometry' dest='@surface/geometry' " +
+           options + "/>" + component("@detect.collisionOutput", "@ball/state @surface/state", more) + "</Node>";
+}
+
+constexpr double GRAVITY = 9810.0, BLOCK = 4.0 * MASS;
+
+/// A block (four feet on a frame) at rest on a slope of this tangent, which goes down along x.  The slope is one
+/// triangle turned around the axis y.
+std::string blockOnASlope(double tangent, const std::string& more, const std::string& scheme = "",
+                          const std::string& fixed = "0 1 2") {
+    const double c = 1.0 / std::sqrt(1.0 + tangent * tangent), s = tangent * c;
+    const auto turned = [c, s](double x, double y, double z) {
+        std::stringstream text;
+        text.precision(17);
+        text << c * x + s * z << " " << y << " " << -s * x + c * z << "  ";
+        return text.str();
+    };
+    const std::string corners = turned(-50, -50, 0) + turned(150, -50, 0) + turned(-50, 150, 0);
+    const double angle = std::atan(tangent);
+    std::stringstream scene;
+    scene.precision(17);
+    scene << "<Node name='root' gravity='0 0 " << -GRAVITY << "' dt='0.001'><DefaultAnimationLoop/><CollisionLoop/>"
+          << "<ClosestProximityAlgorithm name='detect' from='@dynamics/ball/feet/geometry' "
+             "dest='@dynamics/surface/geometry' distance='2'/><Node name='dynamics'>"
+          << "<IncrementalPotentialIntegrationScheme name='scheme' tolerance='1e-9' maxIterations='100' " << scheme
+          << "/><CGLinearSolver iterations='1000' tolerance='1e-14' threshold='1e-40'/><Node name='surface'>"
+          << "<TriangleSetTopologyContainer name='topology' position='" << corners << "' triangles='0 1 2'/>"
+          << "<MechanicalObject name='state' template='Vec3d' position='" << corners << "'/>"
+          << "<TriangleGeometry name='geometry' mstate='@state' topology='@topology'/>"
+          << "<GouraudTriangleNormalHandler name='normals' geometry='@geometry'/>"
+          << "<FixedProjectiveConstraint indices='" << fixed << "'/></Node><Node name='ball'>"
+          << "<MechanicalObject name='state' template='Rigid3d' position='"
+          << turned(0, 0, RADIUS + gapUnder(MASS * GRAVITY * c)) << " 0 " << std::sin(0.5 * angle) << " 0 "
+          << std::cos(0.5 * angle) << "'/><UniformMass vertexMass='" << BLOCK
+          << " 1  2 0 0  0 2 0  0 0 2'/><Node name='feet'>"
+          << "<MechanicalObject name='state' template='Vec3d' position='-2 -2 0  2 -2 0  -2 2 0  2 2 0'/>"
+          << "<PointGeometry name='geometry' mstate='@state'/><RigidMapping/></Node></Node>"
+          << component("@/detect.collisionOutput", "@ball/feet/state @surface/state", more) << "</Node></Node>";
+    return scene.str();
+}
+
 /// Positions, displacements or forces of the ball, then of the three corners of the triangle
 typedef std::array<Vec3, 4> Values;
 
@@ -141,6 +207,7 @@ const Values TILTED = {Vec3(2.1, 4.8, RADIUS + 0.23), Vec3(0.1, 0, 0.2), Vec3(9.
 class BarrierContactTest : public BaseSimulationTest {
 public:
     typedef sofa::core::behavior::MechanicalState<sofa::defaulttype::Vec3Types> State;
+    typedef sofa::core::behavior::MechanicalState<sofa::defaulttype::Rigid3Types> Frame;
 
     Node::SPtr root;
     BarrierContactForceField* barrier = nullptr;
@@ -148,13 +215,16 @@ public:
     sofa::collisionalgorithm::BaseGeometry* triangle = nullptr;
     State* ball = nullptr;
     State* corners = nullptr;
+    Frame* block = nullptr;
+    IncrementalPotentialIntegrationScheme* scheme = nullptr;
     sofa::core::MechanicalParams mparams;
 
     void doSetUp() override {
         this->loadPlugins({"Sofa.Component.StateContainer", "Sofa.Component.Mass",
                            "Sofa.Component.SolidMechanics.Spring", "Sofa.Component.Visual",
                            "Sofa.Component.LinearSolver.Iterative", "Sofa.Component.Constraint.Projective",
-                           "Sofa.Component.Topology.Container.Dynamic", "CollisionAlgorithm", "ConstraintGeometry"});
+                           "Sofa.Component.Topology.Container.Dynamic", "Sofa.Component.Mapping.NonLinear",
+                           "Sofa.Component.ODESolver.Backward", "CollisionAlgorithm", "ConstraintGeometry"});
     }
 
     void doTearDown() override {
@@ -180,6 +250,30 @@ public:
         ASSERT_NE(corners, nullptr);
         ASSERT_NE(triangle, nullptr);
         ASSERT_NE(detect, nullptr);
+    }
+
+    /// The block of blockOnASlope: a frame with four feet
+    void loadBlock(const std::string& scene) {
+        doTearDown();
+        root = SceneLoaderXML::loadFromMemory("testscene", scene.c_str());
+        ASSERT_NE(root, nullptr);
+        sofa::simulation::node::initRoot(root.get());
+        Node* node = root->getChild("dynamics");
+        barrier = dynamic_cast<BarrierContactForceField*>(node->getObject("barrier"));
+        scheme = dynamic_cast<IncrementalPotentialIntegrationScheme*>(node->getObject("scheme"));
+        block = dynamic_cast<Frame*>(node->getChild("ball")->getObject("state"));
+        ball = dynamic_cast<State*>(node->getChild("ball")->getChild("feet")->getObject("state"));
+        ASSERT_NE(barrier, nullptr);
+        ASSERT_NE(scheme, nullptr);
+        ASSERT_NE(block, nullptr);
+        ASSERT_NE(ball, nullptr);
+    }
+
+    double alongTheSlope(double tangent) const {
+        const Vec3 x =
+            sofa::helper::getReadAccessor(*block->read(sofa::core::ConstVecCoordId(vecid::read_access::position)))[0]
+                .getCenter();
+        return (x[0] - tangent * x[2]) / std::sqrt(1.0 + tangent * tangent);
     }
 
     template <class ID>
@@ -213,6 +307,29 @@ public:
                           sofa::core::ConstMultiVecCoordId(vecid::read_access::position),
                           sofa::core::ConstMultiVecDerivId(vecid::read_access::velocity));
         return read(vecid::write_access::force);
+    }
+
+    /// What the stiffness misses of the derivative of the force on the ball, for the ball moved along three directions
+    std::vector<Vec3> stiffnessErrors(const Values& x) {
+        std::vector<Vec3> errors;
+        const double h = 1.0e-8;
+        for (const Vec3& along : {Vec3(1, 0, 0), Vec3(0, 1, 0), Vec3(0, 0, 1)}) {
+            Values before = x, after = x, dx;
+            before[0] -= along * h;
+            after[0] += along * h;
+            dx[0] = along;
+            const Vec3 derivative = (force(after)[0] - force(before)[0]) / (2 * h);
+            force(x);  // the stiffness is that of the last force computation
+            write(vecid::write_access::dx, dx);
+            write(vecid::write_access::dforce, Values());
+            mparams.setKFactor(1.0);
+            barrier->addDForce(&mparams, sofa::core::MultiVecDerivId(vecid::write_access::dforce),
+                               sofa::core::ConstMultiVecDerivId(vecid::read_access::dx),
+                               sofa::core::ConstMultiVecCoordId(vecid::read_access::position),
+                               sofa::core::ConstMultiVecDerivId(vecid::read_access::velocity));
+            errors.push_back(read(vecid::write_access::dforce)[0] - derivative);
+        }
+        return errors;
     }
 
     double energy(const Values& x) {
@@ -487,6 +604,311 @@ TEST_F(BarrierContactTest, OnFramesTheForceIsMinusTheGradientOfTheEnergyAndTheSt
         }
 }
 
+TEST_F(BarrierContactTest, SlidingFrictionIsMuTimesTheNormalForceAgainstTheSlip) {
+    for (const bool lag : {true, false}) {
+        SCOPED_TRACE(lag ? "lagged" : "current normal force");
+        load(ballNearTheSurface(friction(lag)));
+        pairAt(REST);
+        const double normal = normalForce(0.005);
+        EXPECT_NEAR((force(REST)[0] - Vec3(0, 0, normal)).norm(), 0.0, 1e-9 * normal);  // no slip yet
+
+        Values x = REST;
+        x[0] += Vec3(0.3, 0.4, 0);
+        pairAt(x);
+        const Values f = force(x);
+        const Vec3 expected(-0.6 * MU * normal, -0.8 * MU * normal, normal);
+        EXPECT_NEAR((f[0] - expected).norm(), 0.0, 1e-9 * normal);
+        EXPECT_NEAR((f[0] + f[1] + f[2] + f[3]).norm(), 0.0, 1e-9 * normal);
+        const Vec3 total = barrier->d_frictionForce.getValue();
+        EXPECT_NEAR((total - Vec3(expected[0], expected[1], 0)).norm(), 0.0, 1e-9 * normal);
+
+        // the surface goes the same way: no slip between them
+        for (unsigned i = 1; i < 4; i++) x[i] += Vec3(0.3, 0.4, 0);
+        pairAt(x);
+        EXPECT_NEAR((force(x)[0] - Vec3(0, 0, normal)).norm(), 0.0, 1e-9 * normal);
+    }
+}
+
+TEST_F(BarrierContactTest, TheFrictionFollowsTheNormalForceOfTheStartOfTheStepOrTheCurrentOne) {
+    for (const bool lag : {true, false}) {
+        SCOPED_TRACE(lag ? "lagged" : "current normal force");
+        load(ballNearTheSurface(friction(lag)));
+        pairAt(REST);
+        force(REST);
+        Values x = REST;
+        x[0] += Vec3(0.3, 0, -0.003);
+        pairAt(x);
+        EXPECT_NEAR(force(x)[0][0], -MU * normalForce(lag ? 0.005 : 0.002), 1e-9 * normalForce(0.002));
+        if (lag) {
+            const double change = 1.0 - normalForce(0.005) / normalForce(0.002);
+            EXPECT_NEAR(barrier->updateLaggedForces(), change, 1e-9);
+            EXPECT_NEAR(force(x)[0][0], -MU * normalForce(0.002), 1e-9 * normalForce(0.002));
+            EXPECT_NEAR(barrier->updateLaggedForces(), 0.0, 1e-9);
+        } else {
+            EXPECT_EQ(barrier->updateLaggedForces(), 0.0);
+        }
+    }
+}
+
+TEST_F(BarrierContactTest, LaggedFrictionDerivesFromItsEnergyAndGivesItsStiffness) {
+    load(ballNearTheSurface(friction(true)));
+    pairAt(TILTED);
+    force(TILTED);
+    Values start = TILTED;
+    start[0][2] += 0.004 - barrier->smallestGap();
+    root->setTime(1.0);  // another step: the pairs are anchored again
+    pairAt(start);
+    force(start);
+    // under and above frictionEps
+    const std::vector<double> slips = {0.3, 0.9, 5.0};
+    std::vector<std::vector<Vec3>> errors;
+    for (const double slip : slips) {
+        SCOPED_TRACE("slip " + std::to_string(slip));
+        Values x = start;
+        x[0] += Vec3(0.8, -0.6, 0) * (slip * EPS);
+        const Values f = force(x);
+        double largest = 0.0;
+        const double h = 1.0e-8;
+        for (unsigned body = 0; body < 4; body++)
+            for (unsigned c = 0; c < 3; c++) {
+                Values before = x, after = x;
+                before[body][c] -= h;
+                after[body][c] += h;
+                const double slope = (energy(after) - energy(before)) / (2 * h);
+                EXPECT_NEAR(f[body][c], -slope, 1.0e-4 * f[0].norm()) << "body " << body << ", coordinate " << c;
+                largest = std::max(largest, std::abs(f[body][c]));
+            }
+        ASSERT_GT(largest, 1.0);
+        force(x);
+        expectTheAssembledStiffnessIsThatOfAddDForce();
+
+        errors.push_back(stiffnessErrors(x));
+    }
+    // the friction adds nothing to what the barrier leaves out of its stiffness (the change of direction of its line)
+    load(ballNearTheSurface());
+    pairAt(start);
+    for (unsigned i = 0; i < slips.size(); i++) {
+        Values x = start;
+        x[0] += Vec3(0.8, -0.6, 0) * (slips[i] * EPS);
+        const std::vector<Vec3> without = stiffnessErrors(x);
+        for (unsigned k = 0; k < without.size(); k++)
+            EXPECT_NEAR((errors[i][k] - without[k]).norm(), 0.0, 1.0e-4 * MU * normalForce(0.004) / EPS)
+                << "slip " << slips[i] << ", direction " << k;
+    }
+}
+
+TEST_F(BarrierContactTest, AContactThatRunsAlongAnEdgeIsNotASlip) {
+    // the lowest end of the edge changes: the contact jumps from one end to the other, and the edge only goes down
+    for (const bool lag : {true, false}) {
+        SCOPED_TRACE(lag ? "lagged" : "current normal force");
+        load(edgeNearTheSurface("2 5 0.505  4 5 0.508", "projective='true'", friction(lag)));
+        triangle->prepareDetection();
+        detect->doDetection();
+        const auto forces = [this] {
+            {
+                auto f = sofa::helper::getWriteOnlyAccessor(*ball->write(vecid::write_access::force));
+                f.resize(2);
+                f[0] = f[1] = Vec3();
+            }
+            barrier->addForce(&mparams, sofa::core::MultiVecDerivId(vecid::write_access::force),
+                              sofa::core::ConstMultiVecCoordId(vecid::read_access::position),
+                              sofa::core::ConstMultiVecDerivId(vecid::read_access::velocity));
+            const auto f =
+                sofa::helper::getReadAccessor(*ball->read(sofa::core::ConstVecDerivId(vecid::read_access::force)));
+            return std::array<Vec3, 2>{f[0], f[1]};
+        };
+        forces();
+        ASSERT_NEAR(barrier->smallestGap(), 0.005, 1e-6);
+        sofa::helper::getWriteAccessor(*ball->write(vecid::write_access::position))[1][2] = 0.502;
+        detect->doDetection();
+        const auto f = forces();
+        ASSERT_NEAR(barrier->smallestGap(), 0.002, 1e-6);
+        const double normal = f[0][2] + f[1][2];
+        ASSERT_GT(normal, 0.5 * normalForce(0.002));
+        EXPECT_NEAR(std::hypot(f[0][0] + f[1][0], f[0][1] + f[1][1]), 0.0, 1e-6 * normal);
+    }
+}
+
+TEST_F(BarrierContactTest, EachContactOfAnEdgeHasItsOwnSlip) {
+    for (const bool lag : {true, false}) {
+        SCOPED_TRACE(lag ? "lagged" : "current normal force");
+        load(edgeNearTheSurface("2 5 0.504  4 5 0.507", "projective='false' samples='2'", friction(lag)));
+        triangle->prepareDetection();
+        detect->doDetection();
+        ASSERT_EQ(detect->d_output.getValue().size(), 2u);
+        const auto addForce = [this] {
+            barrier->addForce(&mparams, sofa::core::MultiVecDerivId(vecid::write_access::force),
+                              sofa::core::ConstMultiVecCoordId(vecid::read_access::position),
+                              sofa::core::ConstMultiVecDerivId(vecid::read_access::velocity));
+        };
+        addForce();
+        {  // the edge turns around its middle
+            auto x = sofa::helper::getWriteAccessor(*ball->write(vecid::write_access::position));
+            x[0] += Vec3(0, 0.5, 0);
+            x[1] -= Vec3(0, 0.5, 0);
+        }
+        detect->doDetection();
+        if (lag) {
+            addForce();
+            EXPECT_NEAR(barrier->updateLaggedForces(), 0.0, 1e-6);  // each contact keeps its own normal force
+        }
+        {
+            auto f = sofa::helper::getWriteOnlyAccessor(*ball->write(vecid::write_access::force));
+            f.resize(2);
+            f[0] = f[1] = Vec3();
+        }
+        addForce();
+        const auto f =
+            sofa::helper::getReadAccessor(*ball->read(sofa::core::ConstVecDerivId(vecid::read_access::force)));
+        // the contacts are at the quarters, and slide in opposite directions
+        const double first = MU * normalForce(0.00475), second = MU * normalForce(0.00625);
+        EXPECT_NEAR(f[0][1], -0.75 * first + 0.25 * second, 1e-6 * first);
+        EXPECT_NEAR(f[1][1], -0.25 * first + 0.75 * second, 1e-6 * first);
+    }
+}
+
+TEST_F(BarrierContactTest, LaggedFrictionKeepsThePairsOfTheStartOfTheStepUntilItsForcesAreSetAgain) {
+    for (const bool lag : {true, false}) {
+        SCOPED_TRACE(lag ? "lagged" : "current normal force");
+        load(ballNearTheSurface(friction(lag)));
+        pairAt(REST);
+        force(REST);
+        Values x = REST;
+        x[0] += Vec3(0.3, 0, 0);
+        write(vecid::write_access::position, x);
+        detect->d_distance.setValue(0.1);  // the detection loses the pair during the step
+        detect->doDetection();
+        ASSERT_EQ(detect->d_output.getValue().size(), 0u);
+        const double normal = normalForce(0.005);
+        EXPECT_NEAR((force(x)[0] - Vec3(lag ? -MU * normal : 0.0, 0, 0)).norm(), 0.0, 1e-9 * normal);
+        EXPECT_EQ(barrier->updateLaggedForces(), lag ? 1.0 : 0.0);
+        EXPECT_EQ(force(x)[0], Vec3());
+    }
+}
+
+TEST_F(BarrierContactTest, ContactsThatAppearOnAnElementAddUpOnItsRecordedOne) {
+    for (const bool lag : {true, false}) {
+        SCOPED_TRACE(lag ? "lagged" : "current normal force");
+        load(edgeNearTheSurface("2 5 0.504  4 5 0.507", "projective='false' samples='1'", friction(lag)));
+        triangle->prepareDetection();
+        detect->doDetection();
+        const auto addForce = [this] {
+            barrier->addForce(&mparams, sofa::core::MultiVecDerivId(vecid::write_access::force),
+                              sofa::core::ConstMultiVecCoordId(vecid::read_access::position),
+                              sofa::core::ConstMultiVecDerivId(vecid::read_access::velocity));
+        };
+        addForce();
+        {
+            auto x = sofa::helper::getWriteAccessor(*ball->write(vecid::write_access::position));
+            for (Vec3& end : x) end += Vec3(0, 0.5, 0);
+        }
+        detect->d_samples.setValue(2);
+        detect->doDetection();
+        ASSERT_EQ(detect->d_output.getValue().size(), 2u);
+        addForce();
+        if (lag) {
+            EXPECT_GT(barrier->updateLaggedForces(), 0.1);
+            addForce();
+        }
+        const double expected = -MU * (normalForce(0.00475) + normalForce(0.00625));
+        EXPECT_NEAR(barrier->d_frictionForce.getValue()[1], expected, -1e-6 * expected);
+    }
+}
+
+TEST_F(BarrierContactTest, NothingIsLeftOfTheFrictionAfterAResetOrWithoutCoefficient) {
+    load(ballNearTheSurface(friction(false)));
+    pairAt(REST);
+    force(REST);
+    Values x = REST;
+    x[0] += Vec3(0.3, 0, 0);
+    pairAt(x);
+    ASSERT_LT(force(x)[0][0], 0.0);
+    barrier->reset();  // the time is the same, but it is another step
+    EXPECT_NEAR(force(x)[0][0], 0.0, 1e-9 * normalForce(0.005));
+
+    pairAt(REST);
+    ASSERT_GT(force(REST)[0][0], 0.0);
+    ASSERT_EQ(barrier->d_numSliding.getValue(), 1);
+    barrier->d_friction.setValue(0.0);
+    EXPECT_EQ(force(REST)[0][0], 0.0);
+    EXPECT_EQ(barrier->d_numSliding.getValue(), 0);
+    EXPECT_EQ(barrier->d_frictionForce.getValue(), Vec3());
+}
+
+TEST_F(BarrierContactTest, ABlockHoldsOnASlopeUnderTheAngleOfFriction) {
+    for (const bool lag : {true, false}) {
+        SCOPED_TRACE(lag ? "lagged" : "current normal force");
+        const double tangent = 0.8 * MU;
+        loadBlock(blockOnASlope(tangent, friction(lag)));
+        const unsigned steps = 200;
+        const double start = alongTheSlope(tangent);
+        for (unsigned i = 0; i < steps; i++) {
+            step();
+            ASSERT_TRUE(scheme->d_converged.getValue()) << "step " << i;
+        }
+        // the smoothed friction lets it creep: MU N (2 y - y^2) = N tangent, y being the slip of a step / frictionEps
+        const double creep = steps * EPS * (1.0 - std::sqrt(1.0 - tangent / MU));
+        EXPECT_NEAR(alongTheSlope(tangent) - start, creep, 0.02 * creep);
+    }
+}
+
+TEST_F(BarrierContactTest, ABlockSlidesOnASlopeAboveTheAngleOfFriction) {
+    for (const bool lag : {true, false}) {
+        SCOPED_TRACE(lag ? "lagged" : "current normal force");
+        const double tangent = 1.4 * MU, cosine = 1.0 / std::sqrt(1.0 + tangent * tangent);
+        loadBlock(blockOnASlope(tangent, friction(lag)));
+        const unsigned steps = 200;
+        const double start = alongTheSlope(tangent), h = root->getDt();
+        for (unsigned i = 0; i < steps; i++) {
+            step();
+            ASSERT_TRUE(scheme->d_converged.getValue()) << "step " << i;
+        }
+        // implicit Euler under a constant acceleration g (sin - MU cos)
+        const double acceleration = GRAVITY * cosine * (tangent - MU);
+        const double expected = acceleration * h * h * steps * (steps + 1) / 2.0;
+        EXPECT_NEAR(alongTheSlope(tangent) - start, expected, 0.01 * expected);
+    }
+}
+
+TEST_F(BarrierContactTest, ASchemeThatComputesTheForceOncePerStepIsReported) {
+    const std::string iterative = blockOnASlope(1.4 * MU, friction(true));
+    std::string single = iterative;
+    const auto begin = single.find("<IncrementalPotentialIntegrationScheme");
+    single.replace(begin, single.find("/>", begin) + 2 - begin, "<EulerImplicitIntegrationScheme name='scheme'/>");
+    const auto run = [this](const std::string& scene) {
+        doTearDown();
+        root = SceneLoaderXML::loadFromMemory("testscene", scene.c_str());
+        ASSERT_NE(root, nullptr);
+        sofa::simulation::node::initRoot(root.get());
+        for (unsigned i = 0; i < 3; i++) sofa::simulation::node::animate(root.get(), root->getDt());
+    };
+    {
+        EXPECT_MSG_EMIT(Warning);
+        run(single);
+    }
+    EXPECT_MSG_NOEMIT(Warning);
+    run(iterative);
+}
+
+TEST_F(BarrierContactTest, TheSurfaceCarriesTheBlockOnlyWithFriction) {
+    for (const bool rough : {true, false}) {
+        SCOPED_TRACE(rough ? "friction" : "no friction");
+        loadBlock(blockOnASlope(0.0, rough ? friction(true) : "", "prescribedMotion='true'"));
+        step();
+        auto* surface = dynamic_cast<State*>(root->getChild("dynamics")->getChild("surface")->getObject("state"));
+        const double start = alongTheSlope(0.0);
+        for (unsigned i = 0; i < 100; i++) {  // 1 mm/s more at each step: less than the friction can give
+            {
+                auto x = sofa::helper::getWriteAccessor(*surface->write(vecid::write_access::position));
+                for (unsigned k = 0; k < x.size(); k++) x[k][0] += 1.0e-3 * i;
+            }
+            step();
+            ASSERT_TRUE(scheme->d_converged.getValue()) << "step " << i;
+        }
+        EXPECT_NEAR(alongTheSlope(0.0) - start, rough ? 1.0e-3 * 99 * 50 : 0.0, rough ? 100 * EPS : 1e-6);
+    }
+}
+
 TEST_F(BarrierContactTest, TheLargestStepLeavesTheKeptFractionOfTheGap) {
     load(ballNearTheSurface());
     Values x = REST;
@@ -736,4 +1158,32 @@ TEST_F(BarrierContactTest, TheFastBeadsOfTheExampleStopOnThePlate) {
         sofa::simulation::node::unload(root);
         root.reset();
     }
+}
+
+TEST_F(BarrierContactTest, OneBlockOfTheExampleSlidesAndTheOtherOneStays) {
+    root = sofa::simulation::node::load(EXAMPLES_DIR "/xml_scenes/frictionSlope.scn");
+    ASSERT_NE(root, nullptr);
+    sofa::simulation::node::initRoot(root.get());
+    Node* node = root->getChild("dynamics");
+    scheme = dynamic_cast<IncrementalPotentialIntegrationScheme*>(node->getObject("scheme"));
+    ASSERT_NE(scheme, nullptr);
+    std::map<std::string, double> travel;
+    for (const std::string name : {"sliding", "held"}) {
+        block = dynamic_cast<Frame*>(node->getChild(name)->getObject("state"));
+        ASSERT_NE(block, nullptr);
+        travel[name] = -alongTheSlope(0.5);
+    }
+    const unsigned steps = 100;
+    for (unsigned i = 0; i < steps; i++) {
+        sofa::simulation::node::animate(root.get(), root->getDt());
+        ASSERT_TRUE(scheme->d_converged.getValue()) << "step " << i;
+    }
+    for (auto& [name, distance] : travel) {
+        block = dynamic_cast<Frame*>(node->getChild(name)->getObject("state"));
+        distance += alongTheSlope(0.5);
+    }
+    const double time = steps * root->getDt(), acceleration = 9810.0 * (0.5 - 0.45) / std::sqrt(1.25);
+    EXPECT_NEAR(travel["sliding"], 0.5 * acceleration * time * time, 0.02 * travel["sliding"]);
+    EXPECT_GT(travel["held"], 0.0);
+    EXPECT_LT(travel["held"], steps * 1.0e-3);
 }

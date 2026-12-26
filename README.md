@@ -67,9 +67,10 @@ root.addObject("ConstraintUnilateral",
 
 - **ConstraintClearance** - Keeps a point within a given distance of an axis (rod inside a tube), Lagrange multipliers
 - **BarrierClearanceForceField** - The same with the barrier energy of IPC, no constraint solver
-- **BarrierContactForceField** - Contact with a surface with the same barrier energy; no friction yet.
+- **BarrierContactForceField** - Contact with a surface with the same barrier energy, with friction on request.
   With the links `from` and `dest`, the steps are limited by a continuous collision detection: a fast body does not go
-  through a thin wall (points carried far from a frame that turns fast excepted). Examples: `examples/xml_scenes/barrierContact.scn`, `examples/xml_scenes/thinPlate.scn` (fast beads)
+  through a thin wall (points carried far from a frame that turns fast excepted). Examples: `examples/xml_scenes/barrierContact.scn`, `examples/xml_scenes/thinPlate.scn` (fast beads), `examples/xml_scenes/frictionSlope.scn` (friction;
+  the same in Python: `examples/python_scenes/frictionSlope.py`)
 - **IncrementalPotentialIntegrationScheme** - Implicit Euler step solved as in IPC: Newton with inertia, step filter that keeps
   the gaps of the barriers positive, line search. No adaptation of the barrier stiffness. The filter is a
   continuous collision detection with `BarrierContactForceField` and its links only, an estimate to first order otherwise. The barrier and the scheme go in the same node, with a matrix-free linear solver when both bodies are
@@ -79,10 +80,13 @@ root.addObject("ConstraintUnilateral",
   see them on the bodies in contact.  `prescribedMotion = true` of the scheme takes them as a motion of the step, applied in parts if it would cross a
   barrier.
 - **Coulomb friction** (off by default): `ConstraintClearance.mu` adds a third line per pair (the axis, force bounded by `mu` times the norm of the disk
-  force); `BarrierClearanceForceField.friction` (with `frictionEps` or `frictionVelocityEps`, `frictionLag`, outputs `axialForce`, `numSliding`) adds a
-  smoothed friction potential as in IPC.  For the IPC scheme take the normal force of the start of the step (`frictionLag = true`), and
+  force); `friction` of the two barriers (with `frictionEps` or `frictionVelocityEps`, `frictionLag`, outputs `frictionForce`, `numSliding`) adds a
+  smoothed friction potential as in IPC: in the plane tangent to the surface for `BarrierContactForceField`, along the axis for
+  `BarrierClearanceForceField` (output `axialForce`).  It needs a scheme that computes the forces several times per step: with
+  `EulerImplicitIntegrationScheme` it is a viscous resistance without bound (a warning says so).  For the IPC scheme take the normal force of the start of the step (`frictionLag = true`), and
   `frictionIterations > 1` to set it again within the step; for the static barrier at large steps keep `frictionLag = false`.
-  `frictionDirection = "tangent"` also opposes the slip around the axis (not the rotation of the rod about itself); the constraint is axial only.
+  `frictionDirection = "tangent"` of `BarrierClearanceForceField` also opposes the slip around the axis; the constraint is axial only.  The
+  rotation of a rod about itself is not seen.  A body held by the friction creeps by less than `frictionEps` per step.
 - **Contact options of `ConstraintUnilateral`** (off by default, also for `ConstraintSweptSphere`): `compliance` (soft contact), `maxRecovery`
   (largest part of an already present penetration corrected in one step; the approach during the step is always cancelled; keep it above the error of one correction step - with a strongly nonlinear mapping such as a long Cosserat rod, a too small limit lets the penetration grow), `frictionBlock` (the two tangential forces solved together on the Coulomb disk, so that a sliding
   contact slips against its friction force).

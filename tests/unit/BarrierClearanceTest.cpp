@@ -195,6 +195,43 @@ TEST_F(BarrierClearanceTest, SlidingFrictionIsMuTimesTheNormalForceAgainstTheSli
     }
 }
 
+TEST_F(BarrierClearanceTest, EachSampleOfAnEdgeHasItsOwnSlip) {
+    std::string scene = makeScene(withFriction(false));
+    const auto swap = [&scene](const std::string& before, const std::string& after) {
+        const auto at = scene.find(before);
+        ASSERT_NE(at, std::string::npos) << before;
+        scene.replace(at, before.size(), after);
+    };
+    swap("<MechanicalObject name='state' template='Vec3d' position='1 0.095 0'/>",
+         "<EdgeSetTopologyContainer name='topology' position='1 0.095 0  4 0.095 0' edges='0 1'/>"
+         "<MechanicalObject name='state' template='Vec3d' position='1 0.095 0  4 0.095 0'/>");
+    swap("<PointGeometry name='geometry' mstate='@state'/>",
+         "<EdgeGeometry name='geometry' mstate='@state' topology='@topology'/>");
+    swap("distance='1e6'", "distance='1e6' projective='false' samples='3'");
+    root = SceneLoaderXML::loadFromMemory("testscene", scene.c_str());
+    ASSERT_NE(root, nullptr);
+    root->init(sofa::core::execparams::defaultInstance());
+    barrier = dynamic_cast<BarrierClearanceForceField*>(root->getObject("barrier"));
+    point = dynamic_cast<State*>(root->getChild("point")->getObject("state"));
+    detect = dynamic_cast<sofa::collisionalgorithm::ClosestProximityAlgorithm*>(root->getObject("detect"));
+    ASSERT_NE(barrier, nullptr);
+    ASSERT_NE(point, nullptr);
+    ASSERT_NE(detect, nullptr);
+
+    const double friction = 3 * MU * normalForce(0.005);
+    for (const double slip : {0.0, 0.05, -0.05}) {
+        write(point, vecid::write_access::position, {Vec3(1 + slip, 0.095, 0), Vec3(4 + slip, 0.095, 0)});
+        detect->doDetection();
+        ASSERT_EQ(detect->d_output.getValue().size(), 3u);
+        barrier->addForce(&mparams, sofa::core::MultiVecDerivId(vecid::write_access::force),
+                          sofa::core::ConstMultiVecCoordId(vecid::read_access::position),
+                          sofa::core::ConstMultiVecDerivId(vecid::read_access::velocity));
+        EXPECT_NEAR(barrier->d_axialForce.getValue(), slip > 0 ? -friction : (slip < 0 ? friction : 0.0),
+                    1e-9 * friction)
+            << "slip " << slip;
+    }
+}
+
 TEST_F(BarrierClearanceTest, FrictionVanishesWithTheSlipOfTheStepNotWithTheMotionOfTheTube) {
     load(withFriction(false));
     Configuration x;
