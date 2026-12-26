@@ -1,0 +1,53 @@
+<?xml version="1.0"?>
+<!-- Beads (mm, g, s) thrown at a plate 1 mm thick, up to 20 mm per time step: they stop on it, without constraint nor
+     constraint solver.  The detection only sees the plate from 1.5 mm away, so most beads would jump over it: the links
+     from and dest of the barrier limit the steps of the solver by a continuous collision detection.  Remove them to see
+     the beads go through.
+       scheme.smallestFilter  part of the last step that the filter allowed (1: not limited)
+       barrier.minGap         smallest gap between a bead and the plate: it must stay positive -->
+<Node name="root" gravity="0 0 0" dt="0.01">
+    <RequiredPlugin name="CollisionAlgorithm"/>
+    <RequiredPlugin name="ConstraintGeometry"/>
+    <RequiredPlugin name="Sofa.Component.Constraint.Projective"/>
+    <RequiredPlugin name="Sofa.Component.LinearSolver.Iterative"/>
+    <RequiredPlugin name="Sofa.Component.Mass"/>
+    <RequiredPlugin name="Sofa.Component.StateContainer"/>
+    <RequiredPlugin name="Sofa.Component.Topology.Container.Dynamic"/>
+    <RequiredPlugin name="Sofa.Component.Visual"/>
+
+    <VisualStyle displayFlags="showBehaviorModels showCollisionModels"/>
+    <DefaultAnimationLoop/>
+    <CollisionLoop/>
+    <ClosestProximityAlgorithm name="detection" from="@dynamics/beads/geometry" dest="@dynamics/plate/geometry"
+                               distance="1.5"/>
+
+    <Node name="dynamics">
+        <IncrementalPotentialIntegrationScheme name="scheme" tolerance="1e-8" maxIterations="100"/>
+        <CGLinearSolver iterations="500" tolerance="1e-12" threshold="1e-40"/>
+
+        <Node name="plate">
+            <!-- Seen from outside, the corners of the triangles turn counterclockwise -->
+            <TriangleSetTopologyContainer name="topology"
+                position="-10 -10 -1  40 -10 -1  -10 10 -1  40 10 -1  -10 -10 0  40 -10 0  -10 10 0  40 10 0"
+                triangles="0 2 1  1 2 3  4 5 6  5 7 6  0 1 4  1 5 4  2 6 3  3 6 7  0 4 2  2 4 6  1 3 5  3 7 5"/>
+            <MechanicalObject name="state" template="Vec3d" position="@topology.position"/>
+            <TriangleGeometry name="geometry" mstate="@state" topology="@topology"/>
+            <GouraudTriangleNormalHandler name="normals" geometry="@geometry"/>
+            <FixedProjectiveConstraint indices="0 1 2 3 4 5 6 7"/>
+        </Node>
+
+        <Node name="beads">
+            <MechanicalObject name="state" template="Vec3d" showObject="true" showObjectScale="10"
+                              position="0 1 9  6 1 9  12 1 9  18 1 9  24 1 9  30 1 9"
+                              velocity="0 0 -100  0 0 -400  0 0 -700  0 0 -1100  0 0 -1500  0 0 -2000"/>
+            <UniformMass totalMass="6"/>
+            <PointGeometry name="geometry" mstate="@state"/>
+        </Node>
+
+        <!-- contactDistance: radius of the beads.  from and dest: those of the detection -->
+        <BarrierContactForceField name="barrier" input="@/detection.collisionOutput" handler="@plate/normals"
+                                  from="@beads/geometry" dest="@plate/geometry"
+                                  contactDistance="0.5" dhat="0.05" kappa="1e8" floor="1e-3"
+                                  mechanicalStates="@beads/state @plate/state"/>
+    </Node>
+</Node>

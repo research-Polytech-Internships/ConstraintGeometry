@@ -37,11 +37,11 @@ double normalForce(double gap) {
     return -KAPPA * clampedLogBarrier(gap, DHAT, FLOOR * DHAT).first;
 }
 
-std::string component(const std::string& input, const std::string& states) {
+std::string component(const std::string& input, const std::string& states, const std::string& more = "") {
     std::stringstream text;
     text << "<BarrierContactForceField name='barrier' input='" << input << "' handler='@surface/normals' "
          << "contactDistance='" << RADIUS << "' dhat='" << DHAT << "' kappa='" << KAPPA << "' floor='" << FLOOR
-         << "' mechanicalStates='" << states << "'/>";
+         << "' mechanicalStates='" << states << "' " << more << "/>";
     return text.str();
 }
 
@@ -94,6 +94,33 @@ std::string cube() {
            "<GouraudTriangleNormalHandler name='normals' geometry='@geometry'/>"
            "<FixedProjectiveConstraint indices='0 1 2 3 4 5 6 7'/></Node>";
 }
+
+/// The plate [0, 10]^2 x [-1, 0], free side outside
+std::string plate(const std::string& fixed = "0 1 2 3 4 5 6 7") {
+    return "<Node name='surface'><TriangleSetTopologyContainer name='topology' "
+           "position='0 0 -1  10 0 -1  0 10 -1  10 10 -1  0 0 0  10 0 0  0 10 0  10 10 0' "
+           "triangles='0 2 1  1 2 3  4 5 6  5 7 6  0 1 4  1 5 4  2 6 3  3 6 7  0 4 2  2 4 6  1 3 5  3 7 5'/>"
+           "<MechanicalObject name='state' template='Vec3d' position='@topology.position'/>"
+           "<TriangleGeometry name='geometry' mstate='@state' topology='@topology'/>"
+           "<GouraudTriangleNormalHandler name='normals' geometry='@geometry'/>"
+           "<FixedProjectiveConstraint indices='" +
+           fixed + "'/></Node>";
+}
+
+/// A body (the content of the node 'ball') and an obstacle, seen by a detection of short range; `links` for the barrier
+std::string shortSighted(const std::string& body, const std::string& obstacle, const std::string& links,
+                         bool prescribed = false) {
+    return std::string("<Node name='root' gravity='0 0 0' dt='0.01'><DefaultAnimationLoop/><CollisionLoop/>") +
+           "<ClosestProximityAlgorithm name='detect' from='@dynamics/ball/geometry' dest='@dynamics/surface/geometry' "
+           "distance='0.6'/><Node name='dynamics'><IncrementalPotentialIntegrationScheme name='scheme' "
+           "tolerance='1e-9' maxIterations='200' prescribedMotion='" +
+           (prescribed ? "true" : "false") +
+           "'/><CGLinearSolver iterations='1000' tolerance='1e-14' threshold='1e-40'/>" + obstacle +
+           "<Node name='ball'>" + body + "</Node>" +
+           component("@/detect.collisionOutput", "@ball/state @surface/state", links) + "</Node></Node>";
+}
+
+const std::string LINKS = "from='@ball/geometry' dest='@surface/geometry'";
 
 /// Assembled matrix, for a comparison with the product of the matrix-free solvers
 struct Entries : sofa::core::behavior::StiffnessMatrixAccumulator {
@@ -505,6 +532,97 @@ TEST_F(BarrierContactTest, ABallThrownAtTheSurfaceStaysOnTheFreeSide) {
     }
 }
 
+TEST_F(BarrierContactTest, TheLargestStepCountsTheSurfaceWithoutAPair) {
+    const std::string body =
+        "<MechanicalObject name='state' template='Vec3d' position='2 5 1.9'/>"
+        "<UniformMass totalMass='1e-3'/><PointGeometry name='geometry' mstate='@state'/>";
+    for (const std::string& links : {std::string(), LINKS}) {
+        load(shortSighted(body, surface(), links), "dynamics");
+        write(vecid::write_access::dx, {Vec3(0.5, 0, -100), Vec3(), Vec3(), Vec3()});
+        // a gap of 1.4, of which a tenth is kept
+        EXPECT_NEAR(barrier->largestStep(sofa::core::ConstMultiVecDerivId(vecid::read_access::dx), 0.1),
+                    links.empty() ? 1.0 : 0.9 * 1.4 / 100.0, 1e-9);
+    }
+}
+
+TEST_F(BarrierContactTest, AFastBallDoesNotGoThroughAThinPlate) {
+    // the detection sees the plate from 0.1 away: the ball jumps over that range, and over the plate
+    for (const double motion : {2.0, 7.3, 40.0, 2000.0})
+        for (const bool filtered : {true, false}) {
+            SCOPED_TRACE("motion " + std::to_string(motion) + (filtered ? ", filtered" : ", not filtered"));
+            const std::string body =
+                "<MechanicalObject name='state' template='Vec3d' position='2.1 5.3 1.9' "
+                "velocity='0 0 " +
+                std::to_string(-100.0 * motion) +
+                "'/><UniformMass totalMass='1e-3'/><PointGeometry name='geometry' mstate='@state'/>";
+            load(shortSighted(body, plate(), filtered ? LINKS : ""), "dynamics");
+            double lowest = 10.0;
+            for (unsigned i = 0; i < 10; i++) lowest = std::min(lowest, step()[2] - RADIUS);
+            if (filtered) {
+                EXPECT_GT(lowest, 0.0);
+                EXPECT_LT(lowest, DHAT);  // it did touch
+            } else if (motion > 5.0) {
+                EXPECT_LT(lowest, -1.0 - RADIUS);  // what the filter is for
+            }
+        }
+}
+
+TEST_F(BarrierContactTest, AFastEdgeWhoseEndsPassBesideThePlateIsStopped) {
+    const std::string positions = "-5 5.3 1.9  15 5.3 1.9";
+    const std::string body = "<EdgeSetTopologyContainer name='topology' position='" + positions +
+                             "' edges='0 1'/><MechanicalObject name='state' template='Vec3d' position='" + positions +
+                             "' velocity='0 0 -4000  0 0 -4000'/><UniformMass totalMass='1e-3'/>"
+                             "<EdgeGeometry name='geometry' mstate='@state' topology='@topology'/>";
+    load(shortSighted(body, plate(), LINKS), "dynamics");
+    for (unsigned i = 0; i < 10; i++) {
+        step();
+        const auto x =
+            sofa::helper::getReadAccessor(*ball->read(sofa::core::ConstVecCoordId(vecid::read_access::position)));
+        // both ends beside the plate: the height of the edge above it, at the sides x = 0 and x = 10
+        for (const double at : {0.25, 0.75}) ASSERT_GT(x[0][2] * (1.0 - at) + x[1][2] * at, 0.0) << "step " << i;
+    }
+}
+
+TEST_F(BarrierContactTest, APlateWrittenTheOtherSideOfTheBallPushesIt) {
+    const std::string body =
+        "<MechanicalObject name='state' template='Vec3d' position='2.1 5.3 1.9'/>"
+        "<UniformMass totalMass='1e-3'/><PointGeometry name='geometry' mstate='@state'/>";
+    load(shortSighted(body, plate(), LINKS, true), "dynamics");
+    step();  // the scheme now knows the positions of the end of a step
+    auto* surface = dynamic_cast<State*>(root->getChild("dynamics")->getChild("surface")->getObject("state"));
+    ASSERT_NE(surface, nullptr);
+    {
+        auto x = sofa::helper::getWriteAccessor(*surface->write(vecid::write_access::position));
+        for (unsigned i = 0; i < x.size(); i++) x[i][2] += 4.0;
+    }
+    EXPECT_GT(step()[2] - RADIUS, 4.0);
+    EXPECT_NEAR(
+        sofa::helper::getReadAccessor(*surface->read(sofa::core::ConstVecCoordId(vecid::read_access::position)))[4][2],
+        4.0, 1e-9);
+}
+
+TEST_F(BarrierContactTest, ABallBehindAnOpenSurfaceComesBackThroughIt) {
+    for (const std::string& links : {std::string(), LINKS}) {
+        SCOPED_TRACE(links);
+        const std::string body =
+            "<MechanicalObject name='state' template='Vec3d' position='2.1 5.3 -0.05'/>"
+            "<UniformMass totalMass='1e-3'/><PointGeometry name='geometry' mstate='@state'/>";
+        load(shortSighted(body, surface("<FixedProjectiveConstraint indices='0 1 2'/>"), links), "dynamics");
+        EXPECT_GT(step(5)[2] - RADIUS, 0.0);
+    }
+}
+
+TEST_F(BarrierContactTest, TheFilterNeedsBothGeometries) {
+    const std::string body =
+        "<MechanicalObject name='state' template='Vec3d' position='2.1 5.3 1.9'/>"
+        "<UniformMass totalMass='1e-3'/><PointGeometry name='geometry' mstate='@state'/>";
+    for (const char* link : {"from='@ball/geometry'", "dest='@surface/geometry'"}) {
+        EXPECT_MSG_EMIT(Error);
+        load(shortSighted(body, plate(), link), "dynamics");
+        EXPECT_NEAR(step()[2], 1.9, 1e-12);
+    }
+}
+
 TEST_F(BarrierContactTest, TheNormalMayHaveAnyLengthButNotBeNull) {
     const auto scene = [](const std::string& normal) {
         return "<Node name='root'><Node name='surface'>"
@@ -565,4 +683,36 @@ TEST_F(BarrierContactTest, TheBarrierCarriesTheWeightOfTheExample) {
          sofa::helper::getReadAccessor(*ball->read(sofa::core::ConstVecCoordId(vecid::read_access::position))))
         carried -= 1.0e8 * clampedLogBarrier(x[2] - 0.5, 0.05, 1.0e-3 * 0.05).first;
     EXPECT_NEAR(carried, 6 * 9810.0, 1.0e-3 * 6 * 9810.0);
+}
+
+TEST_F(BarrierContactTest, TheFastBeadsOfTheExampleStopOnThePlate) {
+    for (const bool filtered : {true, false}) {
+        SCOPED_TRACE(filtered ? "as given" : "without the links");
+        root = sofa::simulation::node::load(EXAMPLES_DIR "/xml_scenes/thinPlate.scn");
+        ASSERT_NE(root, nullptr);
+        Node* node = root->getChild("dynamics");
+        barrier = dynamic_cast<BarrierContactForceField*>(node->getObject("barrier"));
+        auto* scheme = dynamic_cast<IncrementalPotentialIntegrationScheme*>(node->getObject("scheme"));
+        ball = dynamic_cast<State*>(node->getChild("beads")->getObject("state"));
+        ASSERT_NE(barrier, nullptr);
+        ASSERT_NE(scheme, nullptr);
+        ASSERT_NE(ball, nullptr);
+        if (!filtered) {
+            barrier->l_from.reset();
+            barrier->l_dest.reset();
+        }
+        sofa::simulation::node::initRoot(root.get());
+        std::vector<bool> through(6, false);
+        for (unsigned i = 0; i < 30; i++) {
+            step();
+            ASSERT_TRUE(scheme->d_converged.getValue()) << "step " << i;
+            const auto x =
+                sofa::helper::getReadAccessor(*ball->read(sofa::core::ConstVecCoordId(vecid::read_access::position)));
+            for (unsigned k = 0; k < 6; k++)
+                if (x[k][2] <= 0.5) through[k] = true;
+        }
+        EXPECT_EQ(std::count(through.begin(), through.end(), true) > 0, !filtered);
+        sofa::simulation::node::unload(root);
+        root.reset();
+    }
 }

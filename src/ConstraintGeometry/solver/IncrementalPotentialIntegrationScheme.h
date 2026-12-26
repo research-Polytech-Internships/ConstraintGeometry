@@ -33,7 +33,8 @@ namespace sofa::constraintgeometry {
  *
  * Each iteration
  *   - asks every BaseStepLimiter below the node how far dx may be followed without a gap falling under `keptGap` of its
- *     value (an estimate to first order, not a continuous collision detection);
+ *     value (to first order for the pairs detected; BarrierContactForceField adds a continuous collision detection if
+ *     its links `from` and `dest` are given: without it, a fast body can go through a thin wall);
  *   - tries this step, updates the detection of CollisionAlgorithm (`updateDetection`), and halves it as long as a gap
  *     is not positive, or the residual along dx has changed sign by more than `slopeFraction` (the minimum along dx has
  *     been passed by much: the test uses the gradient of the potential, not its value).
@@ -443,7 +444,7 @@ protected:
         return false;
     }
 
-    /// Fraction of what is left of the written motion that the limiters allow, to first order
+    /// Fraction of what is left of the written motion that the limiters allow
     double motionFilter() {
         core::behavior::MultiVecDeriv(m_vop.get(), m_motion).clear();
         for (const Motion& motion : m_motions) {
