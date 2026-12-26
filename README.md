@@ -69,7 +69,7 @@ root.addObject("ConstraintUnilateral",
 - **BarrierClearanceForceField** - The same with the barrier energy of IPC, no constraint solver
 - **BarrierContactForceField** - Contact with a surface with the same barrier energy; no friction yet.
   With the links `from` and `dest`, the steps are limited by a continuous collision detection: a fast body does not go
-  through a thin wall. Examples: `examples/xml_scenes/barrierContact.scn`, `examples/xml_scenes/thinPlate.scn` (fast beads)
+  through a thin wall (points carried far from a frame that turns fast excepted). Examples: `examples/xml_scenes/barrierContact.scn`, `examples/xml_scenes/thinPlate.scn` (fast beads)
 - **IncrementalPotentialIntegrationScheme** - Implicit Euler step solved as in IPC: Newton with inertia, step filter that keeps
   the gaps of the barriers positive, line search. No adaptation of the barrier stiffness. The filter is a
   continuous collision detection with `BarrierContactForceField` and its links only, an estimate to first order otherwise. The barrier and the scheme go in the same node, with a matrix-free linear solver when both bodies are

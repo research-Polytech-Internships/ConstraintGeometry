@@ -1,6 +1,7 @@
 #pragma once
 
 #include <CollisionAlgorithm/BaseGeometry.h>
+#include <CollisionAlgorithm/elements/TriangleElement.h>
 #include <CollisionAlgorithm/operations/TimeOfImpact.h>
 #include <ConstraintGeometry/forcefield/BaseBarrierForceField.h>
 
@@ -30,10 +31,15 @@ namespace sofa::constraintgeometry {
  * another part of the surface than that of its pair, or when it crosses both faces of a thin wall at once.  With the
  * links `from` and `dest` (those of the detection), a continuous collision detection of the whole geometry against the
  * whole surface adds what is missing: the surface must be made of triangles, whose vertices turn counterclockwise seen
- * from the free side.  It takes the vertices on straight lines: for bodies given by frames it is exact to first order
- * in the rotations of an iteration only.
+ * from the free side.  The first body must be made of points, edges or Hermite curves.
  *
  * Limits:
+ * - The continuous detection moves the vertices on straight lines.  A point carried by a frame that turns by an angle a
+ *   during an iteration leaves that line by about a^2 / 2 times its distance to the frame: with 50 mm and 0.35 rad, 3
+ *   mm, it can go through a wall of 1 mm.  The points at the centres of frames (a Cosserat rod) do move straight.
+ * - The detection must run again at every iteration (`updateDetection` of the scheme, the default), else the pairs near
+ *   which a fast body stops are not known and Newton does not converge.  If the surface moves, its broad phase must
+ *   follow it (`isStatic` false).
  * - A point that passes under the border of an open surface counts as crossed: its gap jumps from positive to negative,
  *   so IncrementalPotentialIntegrationScheme refuses the step, and everything it integrates stops.  A smaller
  *   `distance` of the detection, still larger than contactDistance + dhat, ignores such pairs.
@@ -66,6 +72,19 @@ public:
         BaseBarrierForceField::init();
         if ((l_from == NULL) != (l_dest == NULL))
             msg_error() << "`from` and `dest` go together: no continuous collision detection with only one of them";
+    }
+
+    /// The geometries, in nodes below, are built by now
+    void bwdInit() override {
+        BaseBarrierForceField::bwdInit();
+        if (l_from == NULL || l_dest == NULL) return;
+        namespace ccd = collisionalgorithm::Operations::TimeOfImpact;
+        const auto from = l_from->begin(), dest = l_dest->begin();
+        if (!from->end() && ccd::sweptPoints(from->element()).empty())
+            msg_error() << "`from` must be made of points, edges or Hermite curves: " << l_from->getPathName()
+                        << " is not swept, and can go through the surface";
+        if (!dest->end() && std::dynamic_pointer_cast<collisionalgorithm::TriangleElement>(dest->element()) == nullptr)
+            msg_error() << "`dest` must be made of triangles: nothing is swept against " << l_dest->getPathName();
     }
 
     void addForce(const core::MechanicalParams* /*mparams*/, core::MultiVecDerivId fId, core::ConstMultiVecCoordId xId,

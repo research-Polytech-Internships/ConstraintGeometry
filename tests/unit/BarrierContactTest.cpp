@@ -579,7 +579,7 @@ TEST_F(BarrierContactTest, AFastEdgeWhoseEndsPassBesideThePlateIsStopped) {
         const auto x =
             sofa::helper::getReadAccessor(*ball->read(sofa::core::ConstVecCoordId(vecid::read_access::position)));
         // both ends beside the plate: the height of the edge above it, at the sides x = 0 and x = 10
-        for (const double at : {0.25, 0.75}) ASSERT_GT(x[0][2] * (1.0 - at) + x[1][2] * at, 0.0) << "step " << i;
+        for (const double at : {0.25, 0.75}) ASSERT_GT(x[0][2] * (1.0 - at) + x[1][2] * at, RADIUS) << "step " << i;
     }
 }
 
@@ -621,6 +621,27 @@ TEST_F(BarrierContactTest, TheFilterNeedsBothGeometries) {
         load(shortSighted(body, plate(), link), "dynamics");
         EXPECT_NEAR(step()[2], 1.9, 1e-12);
     }
+}
+
+TEST_F(BarrierContactTest, TheFilterRefusesGeometriesThatItCannotSweep) {
+    const std::string triangle =
+        "<TriangleSetTopologyContainer name='topology' position='2 5 2  3 5 2  2 6 2' triangles='0 1 2'/>"
+        "<MechanicalObject name='state' template='Vec3d' position='2 5 2  3 5 2  2 6 2'/><UniformMass "
+        "totalMass='1e-3'/>"
+        "<TriangleGeometry name='geometry' mstate='@state' topology='@topology'/>";
+    const std::string point =
+        "<MechanicalObject name='state' template='Vec3d' position='2.1 5.3 1.9'/>"
+        "<UniformMass totalMass='1e-3'/><PointGeometry name='geometry' mstate='@state'/>";
+    {
+        EXPECT_MSG_EMIT(Error);
+        load(shortSighted(triangle, plate(), LINKS), "dynamics");
+    }
+    {
+        EXPECT_MSG_EMIT(Error);
+        load(shortSighted(point, plate(), "from='@ball/geometry' dest='@ball/geometry'"), "dynamics");
+    }
+    EXPECT_MSG_NOEMIT(Error);
+    load(shortSighted(point, plate(), LINKS), "dynamics");
 }
 
 TEST_F(BarrierContactTest, TheNormalMayHaveAnyLengthButNotBeNull) {
