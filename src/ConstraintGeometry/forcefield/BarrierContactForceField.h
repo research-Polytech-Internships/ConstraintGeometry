@@ -14,7 +14,7 @@ namespace sofa::constraintgeometry {
  * \brief The BarrierContactForceField class
  * Keeps the first proximity of each pair on the free side of the surface of the second one with the barrier of IPC
  * instead of a constraint: the energy is kappa * b(s) (see clampedLogBarrier), with s the gap.  No force while s >=
- * dhat. No friction.
+ * dhat.  `friction` adds a smoothed Coulomb force in the plane tangent to the surface (see BaseBarrierForceField).
  *
  * The gap is measured as ContactDirection does, except in the very plane of a face, beside it, which is on the free
  * side here.  On the free side, it is the distance between the two proximities minus contactDistance, and the force
@@ -113,6 +113,7 @@ public:
         }
         d_minGap.setValue(minGap);
         d_numActive.setValue(static_cast<int>(m_terms.size()));
+        if (d_friction.getValue() > 0.0 && ready()) addFriction(fId, positions(xId));
     }
 
     double largestStep(core::ConstMultiVecDerivId dxId, double keptFraction) const override {
@@ -139,6 +140,14 @@ public:
     }
 
 protected:
+    bool contact(const BaseProximity::SPtr& first, const BaseProximity::SPtr& second, core::VecCoordId x,
+                 Contact& c) const override {
+        double s;
+        if (!gap(first, second, x, c.normal, s)) return false;
+        c.force = s < d_dhat.getValue() ? -d_kappa.getValue() * barrier(s).first : 0.0;
+        return true;
+    }
+
     /// Gap s of a pair, and its gradient n with respect to p_first - p_second: a unit vector
     bool gap(const BaseProximity::SPtr& first, const BaseProximity::SPtr& second, core::VecCoordId x, type::Vec3& n,
              double& s) const {
