@@ -1,0 +1,57 @@
+<?xml version="1.0"?>
+<!-- Three beads (mm, g, s) fall into a groove made of triangles and stop at the bottom, held by both faces at once.
+     What makes it work is allPairs="true" in the detection: every triangle near a bead gives a pair, and the barrier adds
+     them up without counting their common edges and vertices twice.  With allPairs="false" (one pair per bead) the force
+     jumps from one face to the other and scheme.converged stays false once a bead is at the bottom.
+     targetGap adapts the stiffness: kappa is only its first value, about twenty times too low here.  To look at:
+       scheme.converged, scheme.iterations   Newton iterations of the step
+       barrier.minGap                        smallest gap: about targetGap * dhat once the beads are at rest
+       barrier.currentKappa                  stiffness of the barrier in this step -->
+<Node name="root" gravity="0 0 -9810" dt="0.005">
+    <RequiredPlugin name="CollisionAlgorithm"/>
+    <RequiredPlugin name="ConstraintGeometry"/>
+    <RequiredPlugin name="Sofa.Component.Constraint.Projective"/>
+    <RequiredPlugin name="Sofa.Component.LinearSolver.Iterative"/>
+    <RequiredPlugin name="Sofa.Component.Mass"/>
+    <RequiredPlugin name="Sofa.Component.StateContainer"/>
+    <RequiredPlugin name="Sofa.Component.Topology.Container.Dynamic"/>
+    <RequiredPlugin name="Sofa.Component.Visual"/>
+
+    <VisualStyle displayFlags="showBehaviorModels showCollisionModels"/>
+    <DefaultAnimationLoop/>
+    <CollisionLoop/>
+    <!-- distance: more than contactDistance + dhat -->
+    <ClosestProximityAlgorithm name="detection" from="@dynamics/beads/geometry" dest="@dynamics/groove/geometry"
+                               allPairs="true" distance="1"/>
+
+    <!-- The scheme, both bodies and the barrier are in the same node -->
+    <Node name="dynamics">
+        <IncrementalPotentialIntegrationScheme name="scheme" tolerance="1e-7" maxIterations="100" rayleighMass="10"/>
+        <CGLinearSolver iterations="500" tolerance="1e-12" threshold="1e-40"/>
+
+        <Node name="groove">
+            <!-- Seen from the beads, the corners of the triangles turn counterclockwise -->
+            <TriangleSetTopologyContainer name="topology"
+                position="-3 -2 1.2  -3 -0.5 1.2  -3 1 1.2  -3 2.5 1.2  -2 -2 0.8  -2 -0.5 0.8  -2 1 0.8  -2 2.5 0.8  -1 -2 0.4  -1 -0.5 0.4  -1 1 0.4  -1 2.5 0.4  0 -2 0  0 -0.5 0  0 1 0  0 2.5 0  1 -2 0.4  1 -0.5 0.4  1 1 0.4  1 2.5 0.4  2 -2 0.8  2 -0.5 0.8  2 1 0.8  2 2.5 0.8  3 -2 1.2  3 -0.5 1.2  3 1 1.2  3 2.5 1.2"
+                triangles="0 4 1  4 5 1  1 5 2  5 6 2  2 6 3  6 7 3  4 8 5  8 9 5  5 9 6  9 10 6  6 10 7  10 11 7  8 12 9  12 13 9  9 13 10  13 14 10  10 14 11  14 15 11  12 16 13  16 17 13  13 17 14  17 18 14  14 18 15  18 19 15  16 20 17  20 21 17  17 21 18  21 22 18  18 22 19  22 23 19  20 24 21  24 25 21  21 25 22  25 26 22  22 26 23  26 27 23"/>
+            <MechanicalObject name="state" template="Vec3d" position="@topology.position"/>
+            <TriangleGeometry name="geometry" mstate="@state" topology="@topology"/>
+            <BVHBroadPhase geometry="@geometry"/>
+            <PhongTriangleNormalHandler name="normals" geometry="@geometry"/>
+            <FixedProjectiveConstraint fixAll="true"/>
+        </Node>
+
+        <Node name="beads">
+            <MechanicalObject name="state" template="Vec3d" showObject="true" showObjectScale="10"
+                              position="-0.8 -1.2 1.2  0.3 0.1 1  1.2 1.3 1.5"/>
+            <UniformMass totalMass="3"/>
+            <PointGeometry name="geometry" mstate="@state"/>
+        </Node>
+
+        <!-- contactDistance: radius of the beads -->
+        <BarrierContactForceField name="barrier" input="@/detection.collisionOutput" handler="@groove/normals"
+                                  from="@beads/geometry" dest="@groove/geometry"
+                                  contactDistance="0.5" dhat="0.05" kappa="1e4" targetGap="0.5" floor="1e-3"
+                                  mechanicalStates="@beads/state @groove/state"/>
+    </Node>
+</Node>

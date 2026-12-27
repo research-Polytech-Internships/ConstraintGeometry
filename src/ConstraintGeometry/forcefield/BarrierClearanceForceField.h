@@ -5,6 +5,7 @@
 #include <algorithm>
 #include <limits>
 #include <string>
+#include <vector>
 
 namespace sofa::constraintgeometry {
 
@@ -55,6 +56,7 @@ public:
 
         if (ready()) {
             const core::VecCoordId x = positions(xId);
+            beginStep(x);
             for (const auto& pair : d_input.getValue()) {
                 type::Vec3 t, r;
                 if (!offset(pair.first, pair.second, x, t, r)) continue;
@@ -65,7 +67,7 @@ public:
 
                 const type::Vec3 n = r / distance;
                 const BarrierValue b = barrier(s);
-                const double kappa = d_kappa.getValue();
+                const double kappa = stiffness();
 
                 Term term;
                 m_energy += kappa * b.value;
@@ -115,14 +117,20 @@ public:
     }
 
 protected:
-    bool contact(const BaseProximity::SPtr& first, const BaseProximity::SPtr& second, core::VecCoordId x,
-                 Contact& c) const override {
-        type::Vec3 r;
-        if (!offset(first, second, x, c.axis, r)) return false;
-        const double distance = r.norm(), s = d_clearance.getValue() - distance;
-        c.normal = distance > std::numeric_limits<double>::epsilon() ? r / distance : type::Vec3();
-        c.force = s < d_dhat.getValue() ? -d_kappa.getValue() * barrier(s).first : 0.0;
-        return true;
+    std::vector<Contact> contacts(core::VecCoordId x) const override {
+        std::vector<Contact> result;
+        for (const auto& pair : d_input.getValue()) {
+            Contact c;
+            type::Vec3 r;
+            if (!offset(pair.first, pair.second, x, c.axis, r)) continue;
+            const double distance = r.norm(), s = d_clearance.getValue() - distance;
+            c.first = pair.first;
+            c.second = pair.second;
+            c.normal = distance > std::numeric_limits<double>::epsilon() ? r / distance : type::Vec3();
+            c.force = s < d_dhat.getValue() ? -stiffness() * barrier(s).first : 0.0;
+            result.push_back(c);
+        }
+        return result;
     }
 
     bool frictionInPlane() const override {

@@ -53,8 +53,8 @@ namespace sofa::constraintgeometry {
  * A part is about as long as the gap of the contacts it presses, so a wall that jumps by many times that costs as many
  * solutions; what is left of the motion at the end of the step is reported and lost.
  *
- * Not in IPC's list: the adaptation of the stiffness of the barrier.  A matrix that misses terms (the Cosserat mapping
- * has no geometric stiffness) makes the convergence linear instead of quadratic.
+ * The stiffness of a barrier is adapted by the barrier itself (`targetGap` of BaseBarrierForceField).  A matrix that
+ * misses terms (the Cosserat mapping has no geometric stiffness) makes the convergence linear instead of quadratic.
  */
 class SOFA_CONSTRAINTGEOMETRY_API IncrementalPotentialIntegrationScheme
     : public simulation::integrationscheme::ImplicitIntegrationScheme {
@@ -206,6 +206,8 @@ public:
             converged = false;
             computeRHS(false);
         }
+
+        for (BaseStepLimiter* limiter : m_limiters) limiter->endStep(converged);
 
         // v = D / h, on every state
         setVelocityFromDisplacement();
