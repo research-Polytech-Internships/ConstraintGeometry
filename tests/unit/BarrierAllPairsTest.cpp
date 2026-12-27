@@ -267,15 +267,19 @@ TEST_F(BarrierAllPairsTest, TheStiffnessIsPositiveAndAcrossAPlaneThatOfTheBarrie
     }
 }
 
-TEST_F(BarrierAllPairsTest, BehindTheSurfaceOnlyTheClosestPointPushesBack) {
-    const Vec3 p(0.12, 0.31, -0.02);
-    load(scene(FLAT, CLOSEST));
-    const Vec3 expected = force(p);
-    const double gap = barrier->smallestGap();
-    ASSERT_LT(gap, -RADIUS);
-    load(scene(FLAT, ALL));
-    EXPECT_NEAR((force(p) - expected).norm(), 0.0, 1e-9 * expected.norm());
-    EXPECT_NEAR(barrier->smallestGap(), gap, 1e-12);
+TEST_F(BarrierAllPairsTest, BehindTheSurfaceOrOnItOnlyTheClosestPointPushesBack) {
+    for (const double height : {-0.02, 0.0, 1.0e-17}) {
+        SCOPED_TRACE("height " + std::to_string(height));
+        const Vec3 p(0.12, 0.31, height);
+        load(scene(FLAT, CLOSEST));
+        const Vec3 expected = force(p);
+        const double gap = barrier->smallestGap();
+        ASSERT_LT(gap, -RADIUS + 1e-12);
+        ASSERT_GT(expected[2], 0.0);
+        load(scene(FLAT, ALL));
+        EXPECT_NEAR((force(p) - expected).norm(), 0.0, 1e-9 * expected.norm());
+        EXPECT_NEAR(barrier->smallestGap(), gap, 1e-12);
+    }
 }
 
 // With one pair per ball, Newton jumps from one face to the other and stops at the largest number of iterations.
@@ -379,4 +383,65 @@ TEST_F(BarrierAllPairsTest, TheStiffnessDoesNotChangeWithinAStepNorTheFrictionWi
 TEST_F(BarrierAllPairsTest, TheTargetGapIsAFractionOfTheRange) {
     EXPECT_MSG_EMIT(Error);
     load(scene(FLAT, ALL, "targetGap='1.5'"));
+}
+
+// The gap at the end of a step that has not converged is not that of a load: without a bound the stiffness would be
+// multiplied at each such step.
+TEST_F(BarrierAllPairsTest, StepsThatDoNotConvergeRaiseTheStiffnessWithinABound) {
+    load(replaced(falling(10.0, 1.0, "targetGap='0.5'"), "maxIterations='100'", "maxIterations='0'"));
+    sofa::helper::getWriteAccessor(*ball->write(vecid::write_access::position))[0][2] = RADIUS + 0.01 * DHAT;
+    for (unsigned i = 0; i < 3; i++) sofa::simulation::node::animate(root.get(), root->getDt());
+    ASSERT_FALSE(scheme->d_converged.getValue());
+    EXPECT_GT(barrier->d_currentKappa.getValue(), 10.0 * KAPPA);
+    for (unsigned i = 0; i < 20; i++) sofa::simulation::node::animate(root.get(), root->getDt());
+    EXPECT_LE(barrier->d_currentKappa.getValue(), 1.0001e4 * KAPPA);
+}
+
+// Lowered quickly, the stiffness would be too low at the next impact.
+TEST_F(BarrierAllPairsTest, TheStiffnessIsLoweredByHalvesAtMost) {
+    load(scene(FLAT, ALL, "targetGap='0.5'"));
+    Node* node = root->getChild("dynamics");
+    double kappa = KAPPA;
+    for (unsigned i = 1; i < 5; i++) {
+        node->setTime(i);
+        force(Vec3(0.12, 0.31, RADIUS + 0.99 * DHAT));
+        EXPECT_GE(barrier->d_currentKappa.getValue(), 0.4999 * kappa);
+        kappa = barrier->d_currentKappa.getValue();
+    }
+    EXPECT_LT(kappa, 0.2 * KAPPA);
+}
+
+TEST_F(BarrierAllPairsTest, TheBeadsOfTheExampleSettleInTheGroove) {
+    for (const bool all : {true, false}) {
+        SCOPED_TRACE(all ? "as given" : "one pair per bead");
+        root = sofa::simulation::node::load(EXAMPLES_DIR "/xml_scenes/grooveBeads.scn");
+        ASSERT_NE(root, nullptr);
+        Node* node = root->getChild("dynamics");
+        barrier = dynamic_cast<BarrierContactForceField*>(node->getObject("barrier"));
+        scheme = dynamic_cast<IncrementalPotentialIntegrationScheme*>(node->getObject("scheme"));
+        ball = dynamic_cast<State*>(node->getChild("beads")->getObject("state"));
+        detect = dynamic_cast<sofa::collisionalgorithm::ClosestProximityAlgorithm*>(root->getObject("detection"));
+        ASSERT_NE(barrier, nullptr);
+        ASSERT_NE(scheme, nullptr);
+        ASSERT_NE(ball, nullptr);
+        ASSERT_NE(detect, nullptr);
+        if (!all) detect->d_allPairs.setValue(false);
+        sofa::simulation::node::initRoot(root.get());
+        unsigned unconverged = 0;
+        for (unsigned i = 0; i < (all ? 400u : 60u); i++) {
+            sofa::simulation::node::animate(root.get(), root->getDt());
+            if (!scheme->d_converged.getValue()) unconverged++;
+        }
+        if (!all) {
+            EXPECT_GT(unconverged, 10u);
+            return;
+        }
+        EXPECT_EQ(unconverged, 0u);
+        EXPECT_GT(barrier->smallestGap(), 0.0);
+        EXPECT_LT(barrier->smallestGap(), barrier->d_dhat.getValue());
+        for (const Vec3& x :
+             sofa::helper::getReadAccessor(*ball->read(sofa::core::ConstVecCoordId(vecid::read_access::position))))
+            EXPECT_NEAR(x[0], 0.0, 1e-2);
+        doTearDown();
+    }
 }

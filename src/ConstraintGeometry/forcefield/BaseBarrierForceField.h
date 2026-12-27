@@ -60,10 +60,11 @@ namespace sofa::constraintgeometry {
  * carried at gaps so small that the steps are cut and the iterations stall; too high, the iterations need more
  * halvings.  With `targetGap` > 0 it is only the first value: at the beginning of each step, the stiffness is set so
  * that the force of the smallest gap at the end of the previous step would be reached at the gap `targetGap` * dhat. It
- * is constant during a step (the energy that the scheme minimises does not change), changes by a factor of 0.1 to 100
- * at most, and stays as it is while the smallest gap is between the middles of [0, targetGap] and of [targetGap, 1] in
- * units of dhat: a contact at rest does not move.  `currentKappa` gives its value.  A change moves the contacts by a
- * fraction of dhat.
+ * is constant during a step (the energy that the scheme minimises does not change), is at most halved or multiplied by
+ * 100 from one to the next, and stays as it is while the smallest gap is between the middles of [0, targetGap] and of
+ * [targetGap, 1] in units of dhat: a contact at rest does not move.  The gap of a step that has not converged says
+ * little of the load: such steps bring the stiffness to 1e4 times that of the last step that has, at most.
+ * `currentKappa` gives its value.  A change moves the contacts by a fraction of dhat.
  *
  * It must be in a node under the solver that integrates both bodies, and `mechanicalStates` must list the two states.
  * When both states are mapped (points on a rigid frame, frames of a Cosserat rod), use a matrix-free linear solver
@@ -142,6 +143,7 @@ public:
             msg_error() << "targetGap must be in [0, 1): the stiffness stays constant";
         else if (d_targetGap.getValue() > 0.0 && !(d_targetGap.getValue() > d_floor.getValue()))
             msg_warning() << "targetGap is not above floor, where the barrier is no more that of IPC";
+        m_solvedKappa = d_kappa.getValue();
         d_currentKappa.setValue(d_kappa.getValue());
         if (d_friction.getValue() < 0.0) msg_error() << "friction must not be negative";
         if (d_friction.getValue() > 0.0 && !(slipEps() > 0.0))
@@ -152,6 +154,8 @@ public:
         core::behavior::BaseForceField::reset();
         clearAnchors();
         m_stepSet = false;
+        m_converged = true;
+        m_solvedKappa = d_kappa.getValue();
         d_currentKappa.setValue(d_kappa.getValue());
     }
 
@@ -167,6 +171,11 @@ public:
 
     double smallestGap() const override {
         return d_minGap.getValue();
+    }
+
+    void endStep(bool converged) override {
+        m_converged = converged;
+        if (converged) m_solvedKappa = stiffness();
     }
 
     double updateLaggedForces() override {
@@ -289,7 +298,8 @@ protected:
         if (!(target > 0.0 && target < 1.0) || !(gap < 1.0)) return;  // nothing touches: nothing is known of the load
         if (gap >= 0.5 * target && gap <= 0.5 * (1.0 + target)) return;
         const double ratio = barrier(d_minGap.getValue()).first / barrier(target * d_dhat.getValue()).first;
-        d_currentKappa.setValue(d_currentKappa.getValue() * std::min(100.0, std::max(0.1, ratio)));
+        const double kappa = d_currentKappa.getValue() * std::min(100.0, std::max(0.5, ratio));
+        d_currentKappa.setValue(m_converged ? kappa : std::min(kappa, 1.0e4 * m_solvedKappa));
     }
 
     void clearAnchors() {
@@ -533,6 +543,8 @@ protected:
     std::unordered_map<collisionalgorithm::ProximityKey, std::vector<std::size_t>, KeyHash> m_anchorsOf;
     double m_stepTime = 0.0;
     bool m_stepSet = false;
+    bool m_converged = true;     // the last step
+    double m_solvedKappa = 0.0;  // stiffness of the last step that has converged
     double m_anchorTime = 0.0;
     bool m_anchorsSet = false;
     unsigned m_frictionCalls = 0;  ///< since the pairs were recorded

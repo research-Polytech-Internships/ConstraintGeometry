@@ -29,6 +29,10 @@ public:
     virtual double updateLaggedForces() {
         return 0.0;
     }
+
+    /// The step is over; `converged`: its positions are those of its solution
+    virtual void endStep(bool /*converged*/) {
+    }
 };
 
 }  // namespace sofa::constraintgeometry

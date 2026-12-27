@@ -50,6 +50,10 @@ namespace sofa::constraintgeometry {
  *   Set `allPairs` in the detection: the barriers of the triangles near a point are then added up without counting
  *   their common edges and vertices twice (see closestFeatures).  The `distance` of the detection must be larger than
  *   contactDistance + dhat.
+ * - An edge (a segment of a rod) is held at its `samples` only, while the continuous collision detection sees all of
+ * it. A ridge of the surface, sharper than their spacing, can come between two of them: the steps are then cut to
+ * nothing and the body stops ("NOT converged", smallestFilter 0, though the gaps are positive).  dhat must be larger
+ * than what can stick out between two samples; otherwise take more samples.
  *
  * See BaseBarrierForceField for the node, the states and the solvers.
  */
@@ -127,17 +131,27 @@ public:
         double largest = 1.0;
         if (!ready()) return largest;
         const core::VecCoordId x = positions(m_xId);
-        forEachSample(x, [&](const std::vector<Gap>& gaps) {
-            for (const Gap& g : gaps) {
-                if (!(g.s > 0.0) || !(g.weight > 0.0)) continue;
-                Term term;
-                fillJacobian(*g.first, *g.second, term);
-                const double change = dot(relativeDisplacement(term, dxId), g.n);
-                const double room = (1.0 - keptFraction) * g.s;
-                if (change < -room) largest = std::min(largest, room / -change);
+        const auto& pairs = d_input.getValue();
+        const bool swept = l_from != NULL && l_dest != NULL;
+        bool crossed = false;
+        for (std::size_t i = 0; i < pairs.size(); i++) {
+            Gap g;
+            if (i > 0 && pairs[i].first != nullptr && pairs[i].first == pairs[i - 1].first) {
+                // another triangle near the same sample, on the same side as its closest point (see forEachSample): the
+                // search below covers it
+                if (swept || crossed || !distance(pairs[i].first, pairs[i].second, x, g)) continue;
+            } else {
+                if (!gap(pairs[i].first, pairs[i].second, x, g)) continue;
+                crossed = g.crossed;
             }
-        });
-        if (l_from != NULL && l_dest != NULL) {
+            if (!(g.s > 0.0)) continue;
+            Term term;
+            fillJacobian(*g.first, *g.second, term);
+            const double change = dot(relativeDisplacement(term, dxId), g.n);
+            const double room = (1.0 - keptFraction) * g.s;
+            if (change < -room) largest = std::min(largest, room / -change);
+        }
+        if (swept) {
             const core::VecDerivId dx(dxId.getId(this->getMechanicalStates()[0]).getIndex());
             largest =
                 std::min(largest, collisionalgorithm::Operations::TimeOfImpact::largestSafeStep(
@@ -153,7 +167,7 @@ protected:
         type::Vec3 n;          ///< its gradient with respect to p_first - p_second: a unit vector
         double s = 0.0;        ///< the gap
         double weight = 1.0;   ///< of its barrier in the energy (see closestFeatures)
-        bool crossed = false;  ///< the sample is on the other side of the surface
+        bool crossed = false;  ///< the sample is on the surface or on its other side
     };
 
     std::vector<Contact> contacts(core::VecCoordId x) const override {
@@ -185,20 +199,19 @@ protected:
             gaps.clear();
             Gap g;
             if (!gap(first, pairs[begin].second, x, g)) continue;
-            if (end == begin + 1 || g.crossed) {  // crossed: the closest point tells where to go back
-                gaps.push_back(g);
+            if (end == begin + 1 || g.crossed || g.s >= d_dhat.getValue()) {
+                gaps.push_back(g);  // crossed: the closest point tells where to go back; far: no barrier
             } else {
-                closest.clear();
-                for (std::size_t i = begin; i < end; i++) closest.push_back(pairs[i].second);
+                // a triangle out of range adds nothing, nor do its edges and vertices, which are not closer than it is
+                const double range = d_contactDistance.getValue() + d_dhat.getValue();
                 const type::Vec3 p = first->getPosition(x);
+                closest.clear();
+                for (std::size_t i = begin; i < end; i++)
+                    if ((p - pairs[i].second->getPosition(x)).norm() < range) closest.push_back(pairs[i].second);
                 for (const WeightedProximity& feature : closestFeatures(p, closest, x)) {
-                    const type::Vec3 delta = p - feature.proximity->getPosition(x);
-                    const double distance = delta.norm();
                     // on the free side of its closest point, the sample is on that of the others: the side of their own
                     // planes says nothing (above a ridge, it is behind the plane of a face)
-                    if (distance > std::numeric_limits<double>::epsilon()) g.n = delta / distance;
-                    g.second = feature.proximity;
-                    g.s = distance - d_contactDistance.getValue();
+                    if (!distance(first, feature.proximity, x, g)) continue;
                     g.weight = feature.weight;
                     gaps.push_back(g);
                 }
@@ -227,6 +240,19 @@ protected:
         return sum[0][0] > 0.0 && minor > 0.0 && type::determinant(sum) > 0.0 ? 1.0 : 0.0;
     }
 
+    /// Gap of a pair, the sample being on the free side
+    bool distance(const BaseProximity::SPtr& first, const BaseProximity::SPtr& second, core::VecCoordId x,
+                  Gap& g) const {
+        const type::Vec3 delta = first->getPosition(x) - second->getPosition(x);
+        const double norm = delta.norm();
+        if (!(norm > std::numeric_limits<double>::epsilon())) return false;
+        g.first = first;
+        g.second = second;
+        g.n = delta / norm;
+        g.s = norm - d_contactDistance.getValue();
+        return true;
+    }
+
     /// Gap of a pair
     bool gap(const BaseProximity::SPtr& first, const BaseProximity::SPtr& second, core::VecCoordId x, Gap& g) const {
         g.first = first;
@@ -248,9 +274,10 @@ protected:
         n /= norm;
         const type::Vec3 delta = first->getPosition(x) - second->getPosition(x);
         const double distance = delta.norm();
-        // a point beside a face, in its plane, has not crossed: the tolerance is for the round-off
-        crossed = !(dot(delta, n) > -1.0e-9 * distance);
-        if (distance > std::numeric_limits<double>::epsilon() && !crossed) n = delta / distance;
+        // a point beside a face, in its plane, has not crossed: the tolerance is for the round-off.  One on the surface
+        // itself has: only the normal says where to go
+        crossed = !(distance > std::numeric_limits<double>::epsilon()) || !(dot(delta, n) > -1.0e-9 * distance);
+        if (!crossed) n = delta / distance;
         s = dot(delta, n) - d_contactDistance.getValue();
         return true;
     }

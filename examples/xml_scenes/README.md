@@ -17,3 +17,6 @@ by the same test).
 
 `frictionSlope.scn` works (two blocks on a slope, one slides and the other one is held by the friction of the barrier, checked by the
 same test).
+
+`grooveBeads.scn` works (beads held by both faces of a groove at once, with a stiffness that adapts to their weight, checked by
+`tests/unit/BarrierAllPairsTest.cpp`).
