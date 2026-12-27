@@ -69,14 +69,15 @@ root.addObject("ConstraintUnilateral",
 - **BarrierClearanceForceField** - The same with the barrier energy of IPC, no constraint solver
 - **BarrierContactForceField** - Contact with a surface with the same barrier energy, with friction on request.
   On a surface with hollows (a tube, a mesh finer than the body), set `allPairs = true` in `ClosestProximityAlgorithm`: with one
-  pair per point the force jumps from one triangle to the next and the iterations do not converge. For a rod made of edges,
+  pair per point the force jumps from one triangle to the next and the iterations do not converge. The triangles must
+  share their vertices (merge those of an STL file). For a rod made of edges,
   `samples` and `dhat` must be such that no ridge sticks out by `dhat` between two samples, else the rod stops there. Example:
   `examples/xml_scenes/grooveBeads.scn`.
-- **Stiffness of the two barriers** - `kappa`, constant by default. With `targetGap` (0.5 for instance) it is only the first value:
-  the stiffness is set at each step so that the smallest gap comes near `targetGap * dhat` (output `currentKappa`).
   With the links `from` and `dest`, the steps are limited by a continuous collision detection: a fast body does not go
   through a thin wall (points carried far from a frame that turns fast excepted). Examples: `examples/xml_scenes/barrierContact.scn`, `examples/xml_scenes/thinPlate.scn` (fast beads), `examples/xml_scenes/frictionSlope.scn` (friction;
   the same in Python: `examples/python_scenes/frictionSlope.py`)
+- **Stiffness of the two barriers** - `kappa`, constant by default. With `targetGap` (0.5 for instance) it is only the first value:
+  the stiffness is set at each step so that the smallest gap comes near `targetGap * dhat` (output `currentKappa`).
 - **IncrementalPotentialIntegrationScheme** - Implicit Euler step solved as in IPC: Newton with inertia, step filter that keeps
   the gaps of the barriers positive, line search. The filter is a
   continuous collision detection with `BarrierContactForceField` and its links only, an estimate to first order otherwise. The barrier and the scheme go in the same node, with a matrix-free linear solver when both bodies are

@@ -48,18 +48,20 @@ const Height FLAT = [](double, double) { return 0.0; };
 const Height GROOVE = [](double x, double) { return 0.6 * std::abs(x); };
 const Height SHALLOW = [](double x, double) { return 0.07 * std::abs(x); };
 const Height RIDGE = [](double x, double) { return -0.6 * std::abs(x); };
+const Height BUMPS = [](double x, double y) { return 0.12 * std::sin(5 * x) * std::cos(4 * y); };
 const Height SADDLE = [](double x, double y) { return 0.8 * x * y; };
 
 /// A ball near the mesh of a surface over [-1.8, 1.8]^2, free side above
+/// `shear`: slants the lines of the mesh; the largest angle is 90 degrees with 0 and 153 degrees with 2
 std::string scene(const Height& height, const std::string& detection, const std::string& more = "",
-                  const std::string& position = "0 0 1", double gravity = 0.0) {
+                  const std::string& position = "0 0 1", double gravity = 0.0, double shear = 0.0) {
     const int n = 12;
     const double size = 0.3;
     std::stringstream vertices, triangles, text;
     vertices.precision(17);
     for (int i = 0; i <= n; i++)
         for (int j = 0; j <= n; j++) {
-            const double x = size * (i - n / 2), y = size * (j - n / 2);
+            const double y = size * (j - n / 2), x = size * (i - n / 2) + shear * y;
             vertices << x << " " << y << " " << height(x, y) << "  ";
         }
     for (int i = 0; i < n; i++)
@@ -208,6 +210,18 @@ TEST_F(BarrierAllPairsTest, OnAFlatMeshTheForceIsThatOfOnePlane) {
         EXPECT_NEAR((force(p) - Vec3(0, 0, normal)).norm(), 0.0, 1e-8 * normal) << p;
 }
 
+// Past an obtuse angle, the closest point of a triangle is easily taken on the wrong edge.
+TEST_F(BarrierAllPairsTest, WithObtuseTrianglesTheForceIsThatOfOnePlane) {
+    const double normal = normalForce(0.01);
+    for (const double shear : {-2.0, 2.0}) {
+        load(scene(FLAT, ALL, "", "0 0 1", 0.0, shear));
+        for (int k = 0; k < 60; k++) {
+            const Vec3 p(0.2 * std::sin(1.7 * k), 0.2 * std::cos(2.9 * k), RADIUS + 0.01);
+            EXPECT_NEAR((force(p) - Vec3(0, 0, normal)).norm(), 0.0, 1e-8 * normal) << p << " shear " << shear;
+        }
+    }
+}
+
 TEST_F(BarrierAllPairsTest, OnARidgeTheForceIsThatOfTheClosestPoint) {
     std::vector<Vec3> points, expected;
     load(scene(RIDGE, CLOSEST));
@@ -267,6 +281,40 @@ TEST_F(BarrierAllPairsTest, TheStiffnessIsPositiveAndAcrossAPlaneThatOfTheBarrie
     }
 }
 
+// The barriers taken away have a negative stiffness, which can win in the directions along the surface.
+TEST_F(BarrierAllPairsTest, TheStiffnessIsPositiveInEveryDirectionOfARoughSurface) {
+    load(scene(BUMPS, ALL));
+    for (int i = 0; i < 300; i++) {
+        const Vec3 p = atGap(0.6 * std::sin(1.7 * i), 0.6 * std::cos(2.9 * i), 0.004 + 0.03 * (i % 7) / 7.0);
+        const Vec3 k[3] = {stiffness(p, Vec3(1, 0, 0)), stiffness(p, Vec3(0, 1, 0)), stiffness(p, Vec3(0, 0, 1))};
+        const double largest = std::max({k[0].norm(), k[1].norm(), k[2].norm()});
+        double smallest = 0.0;
+        for (int j = 0; j < 4000; j++) {
+            const double z = (j + 0.5) / 4000, r = std::sqrt(1 - z * z), a = 2.399963 * j;
+            const Vec3 u(r * std::cos(a), r * std::sin(a), z);
+            smallest = std::min(smallest, dot(u, k[0] * u[0] + k[1] * u[1] + k[2] * u[2]));
+        }
+        EXPECT_GE(smallest, -1e-6 * largest) << p;
+    }
+}
+
+// Without the links to the geometries, a step along the closest face must stop before the other one.
+TEST_F(BarrierAllPairsTest, TheStepIsLimitedByEveryFace) {
+    load(scene(GROOVE, ALL));
+    const Vec3 p = atGap(0.05, 0.1, 0.01), dx(-1, 0, -0.6);  // along the face x > 0, the closest
+    force(p);
+    for (State* state : {ball, surface}) {
+        state->vRealloc(nullptr, sofa::core::VecDerivId(vecid::write_access::dx));
+        state->resetVec(nullptr, vecid::write_access::dx);
+    }
+    sofa::helper::getWriteAccessor(*ball->write(vecid::write_access::dx))[0] = dx;
+    const double alpha = barrier->largestStep(sofa::core::ConstMultiVecDerivId(vecid::read_access::dx), 0.1);
+    EXPECT_GT(alpha, 0.0);
+    EXPECT_LT(alpha, 0.1);
+    force(p + dx * alpha);
+    EXPECT_GT(barrier->smallestGap(), 0.0);
+}
+
 TEST_F(BarrierAllPairsTest, BehindTheSurfaceOrOnItOnlyTheClosestPointPushesBack) {
     for (const double height : {-0.02, 0.0, 1.0e-17}) {
         SCOPED_TRACE("height " + std::to_string(height));
@@ -315,16 +363,20 @@ TEST_F(BarrierAllPairsTest, TheFrictionOnAMeshIsThatOfOnePlane) {
 }
 
 TEST_F(BarrierAllPairsTest, TheFrictionOfAGrooveIsThatOfBothFaces) {
-    load(scene(GROOVE, ALL, friction(true)));
-    const Vec3 start = atGap(0.0, 0.1, 0.01);
-    root->getChild("dynamics")->setTime(1.0);  // another step: the pairs are recorded again
-    const Vec3 rest = force(start), moved = force(start + Vec3(0, 0.02, 0));
-    // the slip is along the groove: MU times the normal force of each face, less that of the axis which they share
-    const double height = start[2], cosine = 1.0 / std::sqrt(1.36);
-    const double expected =
-        MU * (2.0 * normalForce(height * cosine - RADIUS) - normalForce(std::min(height - RADIUS, DHAT)));
-    EXPECT_NEAR(rest[1], 0.0, 1e-6 * expected);
-    EXPECT_NEAR(moved[1], -expected, 1e-6 * expected);
+    for (const double slope : {0.6, 0.07}) {  // steep: the axis is out of range; shallow: its barrier is taken away
+        SCOPED_TRACE("slope " + std::to_string(slope));
+        load(scene([slope](double x, double) { return slope * std::abs(x); }, ALL, friction(true)));
+        const Vec3 start = atGap(0.0, 0.1, 0.01);
+        root->getChild("dynamics")->setTime(1.0);  // another step: the pairs are recorded again
+        const Vec3 rest = force(start), moved = force(start + Vec3(0, 0.02, 0));
+        // the slip is along the groove: MU times the normal force of each face, less that of the axis which they share
+        const double height = start[2], cosine = 1.0 / std::sqrt(1.0 + slope * slope);
+        const double axis = height - RADIUS < DHAT ? normalForce(height - RADIUS) : 0.0;
+        EXPECT_EQ(axis > 0.0, slope < 0.1);
+        const double expected = MU * (2.0 * normalForce(height * cosine - RADIUS) - axis);
+        EXPECT_NEAR(rest[1], 0.0, 1e-6 * expected);
+        EXPECT_NEAR(moved[1], -expected, 1e-6 * expected);
+    }
 }
 
 TEST_F(BarrierAllPairsTest, TheLaggedForcesAreThoseOfThePositionsReached) {
@@ -378,6 +430,20 @@ TEST_F(BarrierAllPairsTest, TheStiffnessDoesNotChangeWithinAStepNorTheFrictionWi
 
     barrier->reset();
     EXPECT_EQ(barrier->d_currentKappa.getValue(), KAPPA);
+}
+
+TEST_F(BarrierAllPairsTest, TheStiffnessStaysNearTheTargetAndRisesAHundredTimesAtMost) {
+    load(scene(FLAT, ALL, "targetGap='0.5'"));
+    Node* node = root->getChild("dynamics");
+    double time = 1.0;
+    const auto kappaAfter = [&](double gap) {
+        force(Vec3(0.12, 0.31, RADIUS + gap * DHAT));
+        node->setTime(time++);
+        force(Vec3(0.12, 0.31, RADIUS + gap * DHAT));
+        return barrier->d_currentKappa.getValue();
+    };
+    for (const double gap : {0.26, 0.4, 0.6, 0.74}) EXPECT_EQ(kappaAfter(gap), KAPPA) << gap;
+    EXPECT_NEAR(kappaAfter(1.0e-3), 100.0 * KAPPA, 1e-6 * KAPPA);
 }
 
 TEST_F(BarrierAllPairsTest, TheTargetGapIsAFractionOfTheRange) {

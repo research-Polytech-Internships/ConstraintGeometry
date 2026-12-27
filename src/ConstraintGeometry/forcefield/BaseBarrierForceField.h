@@ -64,7 +64,9 @@ namespace sofa::constraintgeometry {
  * 100 from one to the next, and stays as it is while the smallest gap is between the middles of [0, targetGap] and of
  * [targetGap, 1] in units of dhat: a contact at rest does not move.  The gap of a step that has not converged says
  * little of the load: such steps bring the stiffness to 1e4 times that of the last step that has, at most.
- * `currentKappa` gives its value.  A change moves the contacts by a fraction of dhat.
+ * Only IncrementalPotentialIntegrationScheme tells which steps have converged: with another scheme nothing bounds the
+ * stiffness when a body goes through.  `currentKappa` gives its value.  A change moves the contacts by a fraction of
+ * dhat.
  *
  * It must be in a node under the solver that integrates both bodies, and `mechanicalStates` must list the two states.
  * When both states are mapped (points on a rigid frame, frames of a Cosserat rod), use a matrix-free linear solver

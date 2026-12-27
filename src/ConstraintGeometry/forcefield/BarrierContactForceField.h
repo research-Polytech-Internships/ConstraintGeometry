@@ -49,7 +49,8 @@ namespace sofa::constraintgeometry {
  *   a mesh, sees one face at a time: the force jumps from one to the other and the Newton iterations do not converge.
  *   Set `allPairs` in the detection: the barriers of the triangles near a point are then added up without counting
  *   their common edges and vertices twice (see closestFeatures).  The `distance` of the detection must be larger than
- *   contactDistance + dhat.
+ *   contactDistance + dhat.  Without the links `from` and `dest`, a body that comes from farther in one step is not
+ *   seen, as with one pair.
  * - An edge (a segment of a rod) is held at its `samples` only, while the continuous collision detection sees all of
  * it. A ridge of the surface, sharper than their spacing, can come between two of them: the steps are then cut to
  * nothing and the body stops ("NOT converged", smallestFilter 0, though the gaps are positive).  dhat must be larger
