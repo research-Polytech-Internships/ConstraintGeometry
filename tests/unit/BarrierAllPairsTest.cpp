@@ -250,6 +250,28 @@ TEST_F(BarrierAllPairsTest, TheForceIsMinusTheGradientOfTheEnergy) {
     }
 }
 
+// Here the closest point of a common edge is often one of its ends.
+TEST_F(BarrierAllPairsTest, TheForceOfARoughSurfaceIsMinusTheGradientOfTheEnergy) {
+    const Height rough = [](double x, double y) {
+        const double s = 43758.5453 * std::sin(12.9898 * std::round(x / 0.3) + 78.233 * std::round(y / 0.3));
+        return 0.25 * (s - std::floor(s));
+    };
+    load(scene(rough, ALL));
+    for (int k = 0; k < 300; k++) {
+        const Vec3 p = atGap(0.7 * std::sin(1.7 * k), 0.7 * std::cos(2.9 * k), 0.01);
+        const Vec3 f = force(p);
+        Vec3 gradient;
+        const double h = 1.0e-7;
+        for (unsigned c = 0; c < 3; c++) {
+            Vec3 e;
+            e[c] = h;
+            gradient[c] = (energy(p + e) - energy(p - e)) / (2 * h);
+        }
+        EXPECT_NEAR((f + gradient).norm(), 0.0, 1e-4 * f.norm()) << p;
+        EXPECT_LE(dot(f, Vec3(0, 0, -1)), 0.0) << p;
+    }
+}
+
 TEST_F(BarrierAllPairsTest, TheForceDoesNotJumpFromOneFaceToTheOther) {
     for (const Height& height : {GROOVE, SHALLOW, SADDLE}) {
         load(scene(height, ALL));

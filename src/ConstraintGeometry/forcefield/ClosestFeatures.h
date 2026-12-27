@@ -26,7 +26,8 @@ struct WeightedProximity {
  * a smooth function of the distances is as smooth as they are, unlike the function of the smallest distance.
  *
  * The triangles must share the vertices that they have in common, and none may be given twice or be flat: otherwise the
- * common parts are not found, and are counted several times (ClosestProximityAlgorithm warns of such a mesh).
+ * common parts are not found, and are counted several times (ClosestProximityAlgorithm warns of such a mesh, if the
+ * vertices are at exactly the same position).
  *
  * It is exact for the edges and the vertices all of whose triangles are given: this is so of those closer than the
  * distance at which the triangles are looked for, beyond which the function must be zero.
