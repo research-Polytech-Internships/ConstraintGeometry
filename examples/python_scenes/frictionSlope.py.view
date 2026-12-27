@@ -1,0 +1,11 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<Camera version="1.0">
+    <!-- Same position and orientation as add_camera in frictionSlope.py -->
+    <position value="27.9 -80.1 60.3"/>
+    <orientation value="0.3812 -0.0334 -0.0805 0.9204"/>
+    <fieldOfView value="45"/>
+    <distance value="115"/>
+    <zNear value="1"/>
+    <zFar value="5000"/>
+    <projectionType value="Perspective"/>
+</Camera>
