@@ -104,6 +104,8 @@ jobs:
         shell: bash
         # The library also goes with that of this plugin: the scene tests skip a scene whose plugins are not found there
         run: |
+          # kept for the annotations of a failed build
+          exec > >(tee -a "$GITHUB_WORKSPACE/compilation.log") 2>&1
           mkdir -p deps/CollisionAlgorithm/build
           if [[ "$RUNNER_OS" == "Windows" ]]; then
             cmd //c "${{ steps.sofa.outputs.vs_vsdevcmd }} \
@@ -116,7 +118,7 @@ jobs:
                   -DCMAKE_RUNTIME_OUTPUT_DIRECTORY=%WORKSPACE_BUILD_PATH%/bin \
                   -DSOFA_BUILD_TESTS=OFF \
                   .. \
-              && ninja install"
+              && ninja -k 0 install"
           else
             cd deps/CollisionAlgorithm/build
             cmake \
@@ -136,16 +138,13 @@ jobs:
         with:
           path: ${{ env.WORKSPACE_SRC_PATH }}
 
-      - name: Show the errors of the Microsoft compiler as annotations
-        if: runner.os == 'Windows'
-        shell: bash
-        run: echo "::add-matcher::src/.github/msvc-matcher.json"
-
       ################   Build and install current plugin   ##############
       - name: Build and install
         id: build-install
         shell: bash
         run: |
+          # kept for the annotations of a failed build
+          exec > >(tee -a "$GITHUB_WORKSPACE/compilation.log") 2>&1
           if [[ "$RUNNER_OS" == "Windows" ]]; then
             cmd //c "${{ steps.sofa.outputs.vs_vsdevcmd }} \
               && cd /d %GITHUB_WORKSPACE%/build \
@@ -156,7 +155,7 @@ jobs:
                   -DCMAKE_INSTALL_PREFIX=%GITHUB_WORKSPACE%/install \
                   -DCMAKE_RUNTIME_OUTPUT_DIRECTORY=%WORKSPACE_BUILD_PATH%/bin \
                   ../src \
-              && ninja install"
+              && ninja -k 0 install"
           else
             cd "$WORKSPACE_BUILD_PATH"
             ccache -z
@@ -214,6 +213,18 @@ jobs:
           python_exe: ${{ steps.sofa.outputs.python_exe }}
           output_dir: ${{ github.workspace }}/tests-results_dir
           nb_parallel_threads: '4'
+
+      - name: Show the compilation errors as annotations
+        if: failure() && steps.tests.outcome == 'skipped'
+        shell: bash
+        # Annotations can be read on the page of the run without signing in, unlike the logs.  All in one: GitHub keeps
+        # only ten of them per step
+        run: |
+          touch "$GITHUB_WORKSPACE/compilation.log"
+          text="$(tr -d '\r' < "$GITHUB_WORKSPACE/compilation.log" | grep -E '(^|[^a-z])error( [A-Z]+[0-9]+)? ?:|CMake Error' | sort -u | head -n 60 | cut -c1-400 || true)"
+          text="${text//'%'/%25}"
+          text="${text//$'\n'/%0A}"
+          echo "::error title=compilation::${text:-No compiler error found: see the log}"
 
       - name: Show the failed tests as annotations
         if: failure() && steps.tests.outcome == 'failure'
