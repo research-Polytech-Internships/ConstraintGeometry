@@ -505,8 +505,13 @@ TEST_F(BarrierContactTest, TheRoundOffDoesNotDecideTheSideOfAPointInThePlaneOfTh
         pairAt(x);
         force(x);
         EXPECT_NEAR(barrier->smallestGap(), 1.5 - RADIUS, 1e-9) << "turn " << i;
-        // under the plane, even by little, the point has crossed
+        // nor does going under the plane there: beyond the border, there is no other side
         x[0] -= n * 1.0e-6;
+        pairAt(x);
+        force(x);
+        EXPECT_NEAR(barrier->smallestGap(), 1.5 - RADIUS, 1e-9) << "turn " << i;
+        // under the face itself, even by little, the point has crossed
+        x[0] = u * 2.0 + Vec3(0, 5, 0) - n * 1.0e-6;
         pairAt(x);
         force(x);
         EXPECT_NEAR(barrier->smallestGap(), -1.0e-6 - RADIUS, 1e-9) << "turn " << i;

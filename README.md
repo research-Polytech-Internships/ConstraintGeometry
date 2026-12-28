@@ -71,8 +71,9 @@ root.addObject("ConstraintUnilateral",
   On a surface with hollows (a tube, a mesh finer than the body), set `allPairs = true` in `ClosestProximityAlgorithm`: with one
   pair per point the force jumps from one triangle to the next and the iterations do not converge. The triangles must
   share their vertices (merge those of an STL file). For a rod made of edges,
-  `samples` and `dhat` must be such that no ridge sticks out by `dhat` between two samples, else the rod stops there. Example:
-  `examples/xml_scenes/grooveBeads.scn`.
+  also set `wholeEdges = true`: its nodes and its whole edges are then held (`samples` can be 0). Without it, a ridge that sticks
+  out between two samples stops the rod for good. Examples: `examples/xml_scenes/grooveBeads.scn` (points in a groove),
+  `examples/xml_scenes/ridgeRope.scn` (a rope across a ridge).
   With the links `from` and `dest`, the steps are limited by a continuous collision detection: a fast body does not go
   through a thin wall (points carried far from a frame that turns fast excepted). Examples: `examples/xml_scenes/barrierContact.scn`, `examples/xml_scenes/thinPlate.scn` (fast beads), `examples/xml_scenes/frictionSlope.scn` (friction;
   the same in Python: `examples/python_scenes/frictionSlope.py`)

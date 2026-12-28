@@ -54,6 +54,7 @@ set(HEADER_FILES
         ${CONSTRAINTGEOMETRY_SRC}/forcefield/BarrierContactForceField.h
         ${CONSTRAINTGEOMETRY_SRC}/forcefield/BarrierFunction.h
         ${CONSTRAINTGEOMETRY_SRC}/forcefield/ClosestFeatures.h
+        ${CONSTRAINTGEOMETRY_SRC}/forcefield/ParallelEdges.h
         ${CONSTRAINTGEOMETRY_SRC}/forcefield/BaseBarrierForceField.h
 
         ${CONSTRAINTGEOMETRY_SRC}/solver/BaseStepLimiter.h
