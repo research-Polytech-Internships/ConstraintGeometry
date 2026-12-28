@@ -434,7 +434,7 @@ TEST_F(BarrierWholeEdgesTest, TheFrictionOnARidgeOpposesTheSlip) {
 TEST_F(BarrierWholeEdgesTest, TheRopeOfTheExampleRestsOnTheRidge) {
     for (const bool whole : {true, false}) {
         SCOPED_TRACE(whole ? "as given" : "held by its samples only");
-        root = sofa::simulation::node::load(EXAMPLES_DIR "/xml_scenes/ridgeRope.scn");
+        root = sofa::simulation::node::load(SCENES_DIR "/ridgeRope.scn");
         ASSERT_NE(root, nullptr);
         Node* node = root->getChild("dynamics");
         barrier = dynamic_cast<BarrierContactForceField*>(node->getObject("barrier"));

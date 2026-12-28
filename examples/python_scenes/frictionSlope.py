@@ -1,7 +1,6 @@
 """Two blocks on a slope, held by the barrier energy of IPC and by its friction: one slides, the other one stays.
 
-The same motion as in ../xml_scenes/frictionSlope.scn, with the slope and the coefficients of friction as parameters.  A
-block slides if its coefficient is below SLOPE (the tangent of the angle), with the acceleration
+A block slides if its coefficient of friction is below SLOPE (the tangent of the angle), with the acceleration
 g (sin(angle) - mu cos(angle)); above it, it stays.  The friction is smoothed: a block that stays creeps by less than
 FRICTION_EPS per step.  No constraint, no constraint solver.
 

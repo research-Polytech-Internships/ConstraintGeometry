@@ -7,6 +7,7 @@
 #include <sofa/core/ExecParams.h>
 #include <sofa/core/behavior/MechanicalState.h>
 #include <sofa/defaulttype/VecTypes.h>
+#include <sofa/helper/map.h>
 #include <sofa/simulation/Node.h>
 #include <sofa/simulation/Simulation.h>
 #include <sofa/simulation/common/SceneLoaderXML.h>
@@ -361,7 +362,7 @@ struct Rest {
 
 /// The example after one second, with LCPConstraintSolver
 Rest restOfTheExample(bool persistentIds) {
-    const Node::SPtr root = sofa::simulation::node::load(EXAMPLES_DIR "/xml_scenes/warmStart.scn");
+    const Node::SPtr root = sofa::simulation::node::load(SCENES_DIR "/warmStart.scn");
     auto* contact = dynamic_cast<ConstraintUnilateral*>(root->getObject("contact"));
     EXPECT_TRUE(contact->d_persistentIds.getValue());
     contact->d_persistentIds.setValue(persistentIds);

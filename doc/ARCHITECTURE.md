@@ -673,6 +673,6 @@ LCP size: N_total × N_total matrix
 ---
 
 For implementation examples, see:
-- `tests/scenes/` - Example SOFA scenes
-- `examples/xml_scenes/` - XML scene configurations
+- `examples/python_scenes/` - Example scenes, in Python
+- `tests/scenes/` - Scenes loaded by the unit tests
 - `src/ConstraintGeometry/constraint/` - Resolution implementations

@@ -502,7 +502,7 @@ TEST_F(BarrierAllPairsTest, TheStiffnessIsLoweredByHalvesAtMost) {
 TEST_F(BarrierAllPairsTest, TheBeadsOfTheExampleSettleInTheGroove) {
     for (const bool all : {true, false}) {
         SCOPED_TRACE(all ? "as given" : "one pair per bead");
-        root = sofa::simulation::node::load(EXAMPLES_DIR "/xml_scenes/grooveBeads.scn");
+        root = sofa::simulation::node::load(SCENES_DIR "/grooveBeads.scn");
         ASSERT_NE(root, nullptr);
         Node* node = root->getChild("dynamics");
         barrier = dynamic_cast<BarrierContactForceField*>(node->getObject("barrier"));

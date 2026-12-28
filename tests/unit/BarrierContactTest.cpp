@@ -1104,7 +1104,7 @@ TEST_F(BarrierContactTest, TheNormalMayHaveAnyLengthButNotBeNull) {
 }
 
 TEST_F(BarrierContactTest, TheBarrierCarriesTheWeightOfTheExample) {
-    root = sofa::simulation::node::load(EXAMPLES_DIR "/xml_scenes/barrierContact.scn");
+    root = sofa::simulation::node::load(SCENES_DIR "/barrierContact.scn");
     ASSERT_NE(root, nullptr);
     sofa::simulation::node::initRoot(root.get());
     Node* node = root->getChild("dynamics");
@@ -1136,7 +1136,7 @@ TEST_F(BarrierContactTest, TheBarrierCarriesTheWeightOfTheExample) {
 TEST_F(BarrierContactTest, TheFastBeadsOfTheExampleStopOnThePlate) {
     for (const bool filtered : {true, false}) {
         SCOPED_TRACE(filtered ? "as given" : "without the links");
-        root = sofa::simulation::node::load(EXAMPLES_DIR "/xml_scenes/thinPlate.scn");
+        root = sofa::simulation::node::load(SCENES_DIR "/thinPlate.scn");
         ASSERT_NE(root, nullptr);
         Node* node = root->getChild("dynamics");
         barrier = dynamic_cast<BarrierContactForceField*>(node->getObject("barrier"));
@@ -1166,7 +1166,7 @@ TEST_F(BarrierContactTest, TheFastBeadsOfTheExampleStopOnThePlate) {
 }
 
 TEST_F(BarrierContactTest, OneBlockOfTheExampleSlidesAndTheOtherOneStays) {
-    root = sofa::simulation::node::load(EXAMPLES_DIR "/xml_scenes/frictionSlope.scn");
+    root = sofa::simulation::node::load(SCENES_DIR "/frictionSlope.scn");
     ASSERT_NE(root, nullptr);
     sofa::simulation::node::initRoot(root.get());
     Node* node = root->getChild("dynamics");

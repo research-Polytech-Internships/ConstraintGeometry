@@ -72,11 +72,11 @@ root.addObject("ConstraintUnilateral",
   pair per point the force jumps from one triangle to the next and the iterations do not converge. The triangles must
   share their vertices (merge those of an STL file). For a rod made of edges,
   also set `wholeEdges = true`: its nodes and its whole edges are then held (`samples` can be 0). Without it, a ridge that sticks
-  out between two samples stops the rod for good. Examples: `examples/xml_scenes/grooveBeads.scn` (points in a groove),
-  `examples/xml_scenes/ridgeRope.scn` (a rope across a ridge).
+  out between two samples stops the rod for good. Examples: `examples/python_scenes/grooveBeads.py` (points in a groove),
+  `examples/python_scenes/ridgeRope.py` (a rope across a ridge).
   With the links `from` and `dest`, the steps are limited by a continuous collision detection: a fast body does not go
-  through a thin wall (points carried far from a frame that turns fast excepted). Examples: `examples/xml_scenes/barrierContact.scn`, `examples/xml_scenes/thinPlate.scn` (fast beads), `examples/xml_scenes/frictionSlope.scn` (friction;
-  the same in Python: `examples/python_scenes/frictionSlope.py`)
+  through a thin wall (points carried far from a frame that turns fast excepted). Examples: `examples/python_scenes/barrierContact.py`, `examples/python_scenes/thinPlate.py` (fast beads), `examples/python_scenes/frictionSlope.py`
+  (friction).
 - **Stiffness of the two barriers** - `kappa`, constant by default. With `targetGap` (0.5 for instance) it is only the first value:
   the stiffness is set at each step so that the smallest gap comes near `targetGap * dhat` (output `currentKappa`).
 - **IncrementalPotentialIntegrationScheme** - Implicit Euler step solved as in IPC: Newton with inertia, step filter that keeps
@@ -106,7 +106,7 @@ root.addObject("ConstraintUnilateral",
   fixed points), the contact is new at every step, and `LCPConstraintSolver`, which never forgets an identifier, uses more memory at every step.
   With `frictionBlock` (and no `maxForce1` nor `maxForce2`), a contact also keeps its tangent directions; otherwise the friction forces of the previous step may be taken along other
   axes. The other friction laws depend on these directions, which are then computed again at every step: prefer `frictionBlock` with a warm start.
-  Example: `examples/xml_scenes/warmStart.scn`. If the contacts of a constraint have different numbers of lines, no identifier is given and a warning is written.
+  Example: `examples/python_scenes/warmStart.py`. If the contacts of a constraint have different numbers of lines, no identifier is given and a warning is written.
 - **Swept spheres** - `ConstraintSweptSphere`, `ConstraintSweptClearance` (thickness read from `RadiusProfile`), `surfaceContact` for friction at the surface.
 
 Unit tests are in `tests/unit`; they cover the clearance constraint and its friction, the unilateral resolutions and their options, the barrier and its
