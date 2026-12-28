@@ -366,11 +366,11 @@ protected:
         for (const std::size_t i : found->second) {
             const Anchor& anchor = m_anchors[i];
             if (anchor.edges != edges) continue;
-            const std::tuple<bool, double, double> far = {
+            const std::tuple<bool, double, double> distance = {
                 edge.valid() && !(edge == collisionalgorithm::ProximityKey::make(anchor.second)),
                 (anchor.first->getPosition(x) - p).norm2(), (anchor.second->getPosition(x) - q).norm2()};
-            if (best < m_anchors.size() && !(far < nearest)) continue;
-            nearest = far;
+            if (best < m_anchors.size() && !(distance < nearest)) continue;
+            nearest = distance;
             best = i;
         }
         return best;
