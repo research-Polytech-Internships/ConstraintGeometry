@@ -1,0 +1,3 @@
+# Written for an older version of SOFA, kept as a record only: see xml_scenes/README.md
+ignore "xml_scenes/beamContact.scn"
+ignore "xml_scenes/liver.scn"
