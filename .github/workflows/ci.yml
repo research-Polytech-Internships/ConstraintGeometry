@@ -5,6 +5,7 @@ on:
     branches:
       - main
       - master
+      - dev
     tags:
       - 'v*' #release tags in format of e.g: 'v25.12.00' 
 
