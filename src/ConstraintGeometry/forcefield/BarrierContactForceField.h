@@ -53,7 +53,8 @@ namespace sofa::constraintgeometry {
  * - Beside the border of an open surface, there is no other side: a point whose closest point is on the border is held
  *   at its distance to it, even below the plane of the surface.  From there, it cannot come under the surface: it would
  *   count as crossed, and the step is refused.  The continuous collision detection does not limit what comes from
- *   behind: only the pairs do.
+ *   behind: only the pairs do.  A mesh with several vertices at the same place (an STL file whose vertices are not
+ *   merged) has no known border: a point beyond it counts as crossed as soon as it is below the plane.
  * - With one pair per point (the default of ClosestProximityAlgorithm), a point in a concave corner, or in a hollow of
  *   a mesh, sees one face at a time: the force jumps from one to the other and the Newton iterations do not converge.
  *   Set `allPairs` in the detection: the barriers of the triangles near a point are then added up without counting
@@ -209,6 +210,22 @@ protected:
                second->getProximityType() == collisionalgorithm::ProximityType::Edge;
     }
 
+    /// The triangles that touch share their vertices.  Otherwise every edge would look like a border.  Looked at once,
+    /// at the first point that seems to have crossed.
+    bool mergedVertices() const {
+        if (m_verticesChecked) return m_mergedVertices;
+        m_verticesChecked = true;
+        std::set<const BaseProximity*> vertices;
+        std::set<type::Vec3> places;
+        for (auto it = l_handler->getGeometry()->begin(); !it->end(); it++) {
+            const auto& points = it->element()->pointElements();
+            for (auto point = points.cbegin(); point != points.cend(); point++)
+                if (vertices.insert((*point)->getP0().get()).second) places.insert((*point)->getP0()->getPosition());
+        }
+        m_mergedVertices = vertices.size() == places.size();
+        return m_mergedVertices;
+    }
+
     /// The point is on an edge that a single triangle holds
     static bool isOnBorder(const BaseProximity::SPtr& p) {
         const auto proximity = std::dynamic_pointer_cast<collisionalgorithm::TriangleProximity>(p);
@@ -268,6 +285,7 @@ protected:
                 c.first = g.first;
                 c.second = g.second;
                 c.normal = g.n;
+                c.edges = g.edges;
                 c.force = g.s < d_dhat.getValue() ? -stiffness() * g.weight * barrier(g.s).first : 0.0;
                 result.push_back(c);
             }
@@ -390,11 +408,15 @@ protected:
         // a point beside a face, in its plane, has not crossed: the tolerance is for the round-off.  One on the surface
         // itself has: only the normal says where to go
         crossed = !(distance > std::numeric_limits<double>::epsilon()) || !(dot(delta, n) > -1.0e-9 * distance);
-        if (crossed && distance > std::numeric_limits<double>::epsilon() && isOnBorder(second)) crossed = false;
+        if (crossed && distance > std::numeric_limits<double>::epsilon() && mergedVertices() && isOnBorder(second))
+            crossed = false;
         if (!crossed) n = delta / distance;
         s = dot(delta, n) - d_contactDistance.getValue();
         return true;
     }
+
+private:
+    mutable bool m_verticesChecked = false, m_mergedVertices = false;  ///< see mergedVertices
 };
 
 }  // namespace sofa::constraintgeometry

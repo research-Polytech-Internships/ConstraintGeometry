@@ -1,4 +1,5 @@
 #include <CollisionAlgorithm/algorithm/ClosestProximityAlgorithm.h>
+#include <CollisionAlgorithm/proximity/EdgeProximity.h>
 #include <ConstraintGeometry/forcefield/BarrierContactForceField.h>
 #include <ConstraintGeometry/solver/IncrementalPotentialIntegrationScheme.h>
 #include <gtest/gtest.h>
@@ -10,6 +11,7 @@
 #include <algorithm>
 #include <cmath>
 #include <functional>
+#include <set>
 #include <sstream>
 #include <string>
 #include <vector>
@@ -81,6 +83,35 @@ std::string scene(const Height& height, const Points& rod, const std::string& de
          << "contactDistance='" << RADIUS << "' dhat='" << DHAT << "' kappa='" << KAPPA << "' floor='" << FLOOR
          << "' mechanicalStates='@rod/state @surface/state' " << more << "/></Node></Node>";
     return text.str();
+}
+
+/// Keeps the pairs with one edge of the surface, or those of the nodes if there is none
+class OneEdgeFilter : public sofa::collisionalgorithm::BaseAlgorithm::BaseFilter {
+public:
+    SOFA_CLASS(OneEdgeFilter, sofa::collisionalgorithm::BaseAlgorithm::BaseFilter);
+
+    bool everything = true;
+    const void* edge = nullptr;
+
+    bool accept(const sofa::collisionalgorithm::BaseProximity::SPtr& /*first*/,
+                const sofa::collisionalgorithm::BaseProximity::SPtr& second) const override {
+        const auto onEdge = std::dynamic_pointer_cast<sofa::collisionalgorithm::EdgeProximity>(second);
+        return everything || (onEdge ? onEdge->element().get() : nullptr) == edge;
+    }
+};
+
+/// The surface of a scene replaced by another node
+std::string withSurface(std::string text, const std::string& geometry) {
+    const std::size_t begin = text.find("<Node name='surface'>"), end = text.find("<Node name='rod'>");
+    return text.replace(begin, end - begin,
+                        "<Node name='surface'>" + geometry + "<FixedProjectiveConstraint fixAll='true'/></Node>");
+}
+
+std::string curve(const std::string& points, const std::string& edges) {
+    return "<EdgeSetTopologyContainer name='topology' position='" + points + "' edges='" + edges +
+           "'/><MechanicalObject name='state' template='Vec3d' position='" + points +
+           "'/><EdgeGeometry name='geometry' mstate='@state' topology='@topology'/>"
+           "<EdgeNormalHandler name='normals' geometry='@geometry'/>";
 }
 
 /// An edge at this height, turned by `angle` from the axis x, whose middle is above (x, y)
@@ -490,19 +521,7 @@ TEST_F(BarrierWholeEdgesTest, TheActivePairsAreCountedOnce) {
 TEST_F(BarrierWholeEdgesTest, AnEdgeAlongACurveIsHeldAsBefore) {
     for (const double angle : {0.0, 0.05, 0.5}) {
         const Points x = edgeAbove(0.0, 0.0, RADIUS + 0.01, angle);
-        std::string text = scene(FLAT, x, "projective='true'");
-        const auto replace = [&text](const std::string& from, const std::string& to) {
-            ASSERT_NE(text.find(from), std::string::npos) << from;
-            text.replace(text.find(from), from.size(), to);
-        };
-        const std::size_t begin = text.find("<Node name='surface'>"), end = text.find("<Node name='rod'>");
-        text.replace(begin, end - begin,
-                     "<Node name='surface'><EdgeSetTopologyContainer name='topology' position='-1 0 0  1 0 0' "
-                     "edges='0 1'/><MechanicalObject name='state' template='Vec3d' position='-1 0 0  1 0 0'/>"
-                     "<EdgeGeometry name='geometry' mstate='@state' topology='@topology'/>"
-                     "<EdgeNormalHandler name='normals' geometry='@geometry'/><FixedProjectiveConstraint "
-                     "fixAll='true'/></Node>");
-        load(text);
+        load(withSurface(scene(FLAT, x, "projective='true'"), curve("-1 0 0  1 0 0", "0 1")));
         const Points f = force(x);
         const Vec3 total = f[0] + f[1];
         EXPECT_NEAR(total.norm(), normalForce(0.01), 1e-3 * normalForce(0.01)) << angle;
@@ -548,9 +567,13 @@ TEST_F(BarrierWholeEdgesTest, ANodeBelowThePlaneBeyondTheBorderHasNotCrossed) {
             EXPECT_LT((f[0] + f[1]).norm(), 10 * normalForce(0.01)) << angle;
             EXPECT_GT(dot(f[0] + f[1], up), normalForce(0.01)) << angle;
         }
-    // under the surface itself, it has
+    // under the surface itself, it has, also under an edge that only ends at the border
     force({Vec3(1.0, 0.1, -0.05), Vec3(1.7, 0.1, -0.05)});
-    EXPECT_LT(barrier->smallestGap(), 0.0);
+    EXPECT_LT(barrier->smallestGap(), -RADIUS);
+    for (const double x : {-1.65, 1.65}) {
+        force({Vec3(x, 0, -0.05), Vec3(x, 0, 2)});
+        EXPECT_LT(barrier->smallestGap(), -RADIUS) << x;
+    }
 }
 
 TEST_F(BarrierWholeEdgesTest, ARopeHangsOverTheBorder) {
@@ -570,4 +593,86 @@ TEST_F(BarrierWholeEdgesTest, ARopeHangsOverTheBorder) {
     const Points end = positions(rod);
     EXPECT_LT(end.back()[2], -0.2);
     EXPECT_GT(barrier->smallestGap(), 0.0);
+}
+
+// The triangles of a mesh whose vertices are not merged share nothing: every edge looks like a border.
+TEST_F(BarrierWholeEdgesTest, UnderAMeshWhoseVerticesAreNotMergedAPointHasCrossed) {
+    const std::string points = "0 -2 0  0 2 0  -2 0 1.2  0 -2 0  2 0 1.2  0 2 0";
+    const Points x = {Vec3(0, 0, -0.05), Vec3(0, 0, -0.06)};
+    load(withSurface(scene(FLAT, x, "samples='1' projective='false'"),
+                     "<TriangleSetTopologyContainer name='topology' position='" + points +
+                         "' triangles='0 1 2  3 4 5'/><MechanicalObject name='state' template='Vec3d' position='" +
+                         points + "'/><TriangleGeometry name='geometry' mstate='@state' topology='@topology'/>" +
+                         "<GouraudTriangleNormalHandler name='normals' geometry='@geometry'/>"));
+    const Points f = force(x);
+    EXPECT_LT(barrier->smallestGap(), -RADIUS);
+    EXPECT_GT(f[0][2] + f[1][2], 0.0);
+}
+
+// Each contact has its own friction: the whole is the sum of those of the nodes and of each edge of the surface alone.
+TEST_F(BarrierWholeEdgesTest, TheFrictionIsTheSumOfThatOfEachEdgeOfTheSurface) {
+    unsigned several = 0;
+    for (const Height& height : {RIDGE, BUMPS}) {
+        load(scene(height, edgeAbove(0, 0, 1, 0), WHOLE, "friction='0.5' frictionEps='1e-3' frictionLag='false'"));
+        const auto filter = sofa::core::objectmodel::New<OneEdgeFilter>();
+        detect->addFilter(filter);
+        Node* node = root->getChild("dynamics");
+        double time = 1.0;
+        for (int k = 0; k < 40; k++) {
+            filter->everything = true;
+            const Points start =
+                atGap(edgeAbove(0.4 * std::sin(1.7 * k), 0.5 * std::cos(2.9 * k), 0.4, 1.1 * k, 0.25), 0.015);
+            Points end = start;
+            for (Vec3& p : end) p += Vec3(0.02 * std::sin(3.1 * k), 0.02 * std::cos(1.3 * k), -0.005);
+            const auto friction = [&]() {
+                node->setTime(time++);  // another step: the pairs are recorded again
+                force(start);
+                force(end);
+                return barrier->d_frictionForce.getValue();
+            };
+            const Vec3 whole = friction();
+            std::set<const void*> edges = {nullptr};
+            for (const auto& pair : detect->d_output.getValue())
+                if (const auto p = std::dynamic_pointer_cast<sofa::collisionalgorithm::EdgeProximity>(pair.second))
+                    edges.insert(p->element().get());
+            filter->everything = false;
+            Vec3 sum;
+            unsigned active = 0;
+            for (const void* edge : edges) {
+                filter->edge = edge;
+                const Vec3 f = friction();
+                sum += f;
+                if (f.norm() > 0.0) active++;
+            }
+            if (active > 1) several++;
+            EXPECT_NEAR((whole - sum).norm(), 0.0, 1e-9 * (1.0 + sum.norm())) << "edge " << k;
+        }
+    }
+    EXPECT_GT(several, 20u);
+}
+
+// Along a curve, a sample that goes to the next segment keeps its own tangent plane: that of the beginning of the step.
+TEST_F(BarrierWholeEdgesTest, AlongACurveTheFrictionOfASampleIsItsOwn) {
+    const Vec3 slip(-0.02, 0, 0);
+    const Points start = {Vec3(-0.065, 0, 0.14), Vec3(0.135, 0, 0.14)}, end = {start[0] + slip, start[1] + slip};
+    load(withSurface(
+        scene(FLAT, start, "samples='3' projective='false'", "friction='0.5' frictionEps='1e-3' frictionLag='false'"),
+        curve("-1 0 0.4  0 0 0  1 0 0", "0 1  1 2")));
+    force(start);
+    std::vector<Vec3> normals;
+    for (const auto& pair : detect->d_output.getValue())
+        normals.push_back((pair.first->getPosition() - pair.second->getPosition()).normalized());
+    force(end);
+    const auto& pairs = detect->d_output.getValue();
+    ASSERT_EQ(normals.size(), 3u);
+    ASSERT_EQ(pairs.size(), 3u);
+    Vec3 expected;
+    for (unsigned i = 0; i < 3; i++) {
+        const double gap = (pairs[i].first->getPosition() - pairs[i].second->getPosition()).norm() - RADIUS;
+        const Vec3 inPlane = slip - normals[i] * dot(slip, normals[i]);
+        expected -= inPlane.normalized() * (0.5 * normalForce(gap));
+    }
+    ASSERT_GT(expected.norm(), 0.0);
+    EXPECT_NEAR((barrier->d_frictionForce.getValue() - expected).norm(), 0.0, 1e-9 * expected.norm())
+        << barrier->d_frictionForce.getValue() << " instead of " << expected;
 }

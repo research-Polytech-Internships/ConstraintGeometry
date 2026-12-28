@@ -186,7 +186,7 @@ public:
         const core::VecCoordId x = positions(m_xId);
         std::vector<double> forces(m_anchors.size(), 0.0);
         for (const Contact& c : contacts(x)) {
-            const std::size_t i = findAnchor(c.first, c.second, x);
+            const std::size_t i = findAnchor(c.first, c.second, c.edges, x);
             if (i < m_anchors.size()) forces[i] += c.force;
         }
         double change = 0.0, largest = 0.0;
@@ -251,6 +251,7 @@ protected:
         type::Vec3 axis;    ///< direction of the slip when it is not counted in the tangent plane
         /// of the barrier, along the normal (0 out of its range; negative for what several contacts count twice)
         double force = 0.0;
+        bool edges = false;  ///< between an edge of each body, wherever they are the closest: both points slide
     };
 
     /// A pair at the beginning of the step: its proximities (material points of the two bodies) and their positions
@@ -258,6 +259,7 @@ protected:
         BaseProximity::SPtr first, second;
         type::Vec3 p0, q0, n0, t0;
         double normalForce = 0.0;
+        bool edges = false;
         type::Vec3 friction;  ///< OUTPUT of addFriction: force on the first proximity
     };
 
@@ -342,30 +344,28 @@ protected:
             anchor.n0 = c.normal;
             anchor.t0 = c.axis;
             anchor.normalForce = c.force;
+            anchor.edges = c.edges;
             m_anchorsOf[key].push_back(m_anchors.size());
             m_anchors.push_back(std::move(anchor));
         }
     }
 
-    /// Among the pairs of the beginning of the step on the same element and of the same kind (with a triangle, or with
-    /// an edge), the one whose first proximity is the nearest, then, among those of the same sample, the one whose
-    /// second proximity is (the number of anchors if there is none).  Between two edges, the pair with the same edge of
-    /// the surface goes first: its points slide.
-    std::size_t findAnchor(const BaseProximity::SPtr& first, const BaseProximity::SPtr& second,
+    /// Among the pairs of the beginning of the step on the same element and of the same kind (`edges` or not), the one
+    /// whose first proximity is the nearest, then, among those of the same sample, the one whose second proximity is
+    /// (the number of anchors if there is none).  Between two edges, the pair with the same edge of the surface goes
+    /// first: its points slide.
+    std::size_t findAnchor(const BaseProximity::SPtr& first, const BaseProximity::SPtr& second, bool edges,
                            core::VecCoordId x) const {
         std::size_t best = m_anchors.size();
         if (first == nullptr || second == nullptr) return best;
         const auto found = m_anchorsOf.find(collisionalgorithm::ProximityKey::make(first));
         if (found == m_anchorsOf.end()) return best;
-        const collisionalgorithm::ProximityType kind = second->getProximityType();
-        const auto edge = kind == collisionalgorithm::ProximityType::Edge
-                              ? collisionalgorithm::ProximityKey::make(second)
-                              : collisionalgorithm::ProximityKey();
+        const auto edge = edges ? collisionalgorithm::ProximityKey::make(second) : collisionalgorithm::ProximityKey();
         const type::Vec3 p = first->getPosition(x), q = second->getPosition(x);
         std::tuple<bool, double, double> nearest;
         for (const std::size_t i : found->second) {
             const Anchor& anchor = m_anchors[i];
-            if (anchor.second->getProximityType() != kind) continue;
+            if (anchor.edges != edges) continue;
             const std::tuple<bool, double, double> far = {
                 edge.valid() && !(edge == collisionalgorithm::ProximityKey::make(anchor.second)),
                 (anchor.first->getPosition(x) - p).norm2(), (anchor.second->getPosition(x) - q).norm2()};
@@ -386,7 +386,7 @@ protected:
             for (Anchor& anchor : m_anchors) sliding += addFriction(fId, x, anchor, anchor.normalForce);
         } else if (!m_anchors.empty()) {
             for (const Contact& c : contacts(x)) {
-                const std::size_t i = findAnchor(c.first, c.second, x);
+                const std::size_t i = findAnchor(c.first, c.second, c.edges, x);
                 if (i < m_anchors.size()) sliding += addFriction(fId, x, m_anchors[i], c.force);
             }
         }
