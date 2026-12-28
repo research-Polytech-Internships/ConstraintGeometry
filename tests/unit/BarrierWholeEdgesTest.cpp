@@ -676,3 +676,18 @@ TEST_F(BarrierWholeEdgesTest, AlongACurveTheFrictionOfASampleIsItsOwn) {
     EXPECT_NEAR((barrier->d_frictionForce.getValue() - expected).norm(), 0.0, 1e-9 * expected.norm())
         << barrier->d_frictionForce.getValue() << " instead of " << expected;
 }
+
+// A wrong link is reported; the points under the surface are still pushed back.
+TEST_F(BarrierWholeEdgesTest, AHandlerWithoutGeometryDoesNotCrash) {
+    EXPECT_MSG_EMIT(Error);
+    const Points x = {Vec3(0.1, 0.1, -0.05), Vec3(0.2, 0.1, -0.05)};
+    std::string text = scene(FLAT, x, WHOLE);
+    const std::string link = "name='normals' geometry='@geometry'";
+    ASSERT_NE(text.find(link), std::string::npos);
+    text.replace(text.find(link), link.size(), "name='normals' geometry='@nowhere'");
+    load(text);
+    const Points f = force(x);
+    EXPECT_LT(barrier->smallestGap(), -RADIUS);
+    EXPECT_GT(f[0][2], 0.0);
+    EXPECT_GT(f[1][2], 0.0);
+}

@@ -53,8 +53,10 @@ namespace sofa::constraintgeometry {
  * - Beside the border of an open surface, there is no other side: a point whose closest point is on the border is held
  *   at its distance to it, even below the plane of the surface.  From there, it cannot come under the surface: it would
  *   count as crossed, and the step is refused.  The continuous collision detection does not limit what comes from
- *   behind: only the pairs do.  A mesh with several vertices at the same place (an STL file whose vertices are not
- *   merged) has no known border: a point beyond it counts as crossed as soon as it is below the plane.
+ *   behind: only the pairs do.  A mesh with several vertices at exactly the same place, even two (an STL file whose
+ *   vertices are not merged), has no known border: a point beyond it counts as crossed as soon as it is below the
+ *   plane.  This is looked at once for the whole simulation.  Vertices that are only almost at the same place are not
+ *   recognized: every edge there is taken for a border.
  * - With one pair per point (the default of ClosestProximityAlgorithm), a point in a concave corner, or in a hollow of
  *   a mesh, sees one face at a time: the force jumps from one to the other and the Newton iterations do not converge.
  *   Set `allPairs` in the detection: the barriers of the triangles near a point are then added up without counting
@@ -211,13 +213,15 @@ protected:
     }
 
     /// The triangles that touch share their vertices.  Otherwise every edge would look like a border.  Looked at once,
-    /// at the first point that seems to have crossed.
+    /// at the first point that seems to have crossed beside a border.
     bool mergedVertices() const {
         if (m_verticesChecked) return m_mergedVertices;
         m_verticesChecked = true;
         std::set<const BaseProximity*> vertices;
         std::set<type::Vec3> places;
-        for (auto it = l_handler->getGeometry()->begin(); !it->end(); it++) {
+        const auto* geometry = l_handler->getGeometry();
+        if (geometry == nullptr) return false;
+        for (auto it = geometry->begin(); !it->end(); it++) {
             const auto& points = it->element()->pointElements();
             for (auto point = points.cbegin(); point != points.cend(); point++)
                 if (vertices.insert((*point)->getP0().get()).second) places.insert((*point)->getP0()->getPosition());
@@ -408,7 +412,7 @@ protected:
         // a point beside a face, in its plane, has not crossed: the tolerance is for the round-off.  One on the surface
         // itself has: only the normal says where to go
         crossed = !(distance > std::numeric_limits<double>::epsilon()) || !(dot(delta, n) > -1.0e-9 * distance);
-        if (crossed && distance > std::numeric_limits<double>::epsilon() && mergedVertices() && isOnBorder(second))
+        if (crossed && distance > std::numeric_limits<double>::epsilon() && isOnBorder(second) && mergedVertices())
             crossed = false;
         if (!crossed) n = delta / distance;
         s = dot(delta, n) - d_contactDistance.getValue();
