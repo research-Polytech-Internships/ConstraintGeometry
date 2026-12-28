@@ -106,7 +106,8 @@ public:
     void doSetUp() override {
         this->loadPlugins({"Sofa.Component.StateContainer", "Sofa.Component.Mass",
                            "Sofa.Component.LinearSolver.Iterative", "Sofa.Component.Constraint.Projective",
-                           "Sofa.Component.Topology.Container.Dynamic", "CollisionAlgorithm", "ConstraintGeometry"});
+                           "Sofa.Component.SolidMechanics.Spring", "Sofa.Component.Topology.Container.Dynamic",
+                           "CollisionAlgorithm", "ConstraintGeometry"});
     }
 
     void doTearDown() override {
@@ -278,13 +279,14 @@ TEST_F(BarrierWholeEdgesTest, TheForcesOfTheTwoBodiesAreInBalance) {
     }
 }
 
-// Two parallel edges are the closest all along: without care, the force jumps from one end to the other.
+// Two parallel edges are the closest all along: without care, the force jumps from one end to the other.  The rod is
+// beside the line: just above it, both would cross at the same point whatever the angle.
 TEST_F(BarrierWholeEdgesTest, TheForceDoesNotJumpWhenTheRodTurnsAcrossALineOfTheMesh) {
     for (const Height& height : {FLAT, RIDGE}) {
         load(scene(height, edgeAbove(0, 0, 1, 0), WHOLE));
         Points before;
         for (int k = 0; k <= 2000; k++) {
-            const Points f = force(edgeAbove(0.0, 0.07, RADIUS + 0.01, 0.5 * M_PI + 2.0e-4 * (k - 1000)));
+            const Points f = force(edgeAbove(0.02, 0.07, RADIUS + 0.01, 0.5 * M_PI + 2.0e-4 * (k - 1000)));
             if (k > 0) {
                 EXPECT_LT((f[0] - before[0]).norm(), 0.03 * (f[0].norm() + f[1].norm())) << k;
                 EXPECT_LT((f[1] - before[1]).norm(), 0.03 * (f[0].norm() + f[1].norm())) << k;
@@ -313,6 +315,17 @@ TEST_F(BarrierWholeEdgesTest, TheStiffnessIsPositiveAndAcrossARidgeThatOfTheBarr
             EXPECT_GE(dot(dx[0], kdx[0]) + dot(dx[1], kdx[1]), -1e-6 * second);
         }
     }
+}
+
+// Above a plane, turning the rod changes no distance: what is left is the stiffness of the factor of parallel edges.
+TEST_F(BarrierWholeEdgesTest, TurningAnAlmostParallelRodHasAPositiveStiffness) {
+    const double angle = 0.5 * M_PI + 0.03;
+    const Points x = edgeAbove(0.0, 0.07, RADIUS + 0.01, angle);
+    load(scene(FLAT, x, WHOLE));
+    force(x);
+    const Vec3 side(-std::sin(angle), std::cos(angle), 0);
+    const Points k = stiffness({-side, side});
+    EXPECT_GT(dot(side, k[1] - k[0]), 0.0);
 }
 
 // The distance between two edges has no sign: an edge that is through the surface would be pushed on the wrong side.
@@ -381,4 +394,43 @@ TEST_F(BarrierWholeEdgesTest, TheFrictionOnARidgeOpposesTheSlip) {
             EXPECT_NEAR((f[0] + f[1] - Vec3(0, 0, normal) + direction * (mu * normal)).norm(), 0.0, 1e-6 * normal)
                 << direction << (lag ? " lagged" : "");
         }
+}
+
+TEST_F(BarrierWholeEdgesTest, TheRopeOfTheExampleRestsOnTheRidge) {
+    for (const bool whole : {true, false}) {
+        SCOPED_TRACE(whole ? "as given" : "held by its samples only");
+        root = sofa::simulation::node::load(EXAMPLES_DIR "/xml_scenes/ridgeRope.scn");
+        ASSERT_NE(root, nullptr);
+        Node* node = root->getChild("dynamics");
+        barrier = dynamic_cast<BarrierContactForceField*>(node->getObject("barrier"));
+        scheme = dynamic_cast<IncrementalPotentialIntegrationScheme*>(node->getObject("scheme"));
+        rod = dynamic_cast<State*>(node->getChild("rope")->getObject("state"));
+        detect = dynamic_cast<sofa::collisionalgorithm::ClosestProximityAlgorithm*>(root->getObject("detection"));
+        ASSERT_NE(barrier, nullptr);
+        ASSERT_NE(scheme, nullptr);
+        ASSERT_NE(rod, nullptr);
+        ASSERT_NE(detect, nullptr);
+        if (!whole) detect->d_wholeEdges.setValue(false);
+        sofa::simulation::node::initRoot(root.get());
+        unsigned unconverged = 0;
+        for (unsigned i = 0; i < (whole ? 300u : 60u); i++) {
+            sofa::simulation::node::animate(root.get(), root->getDt());
+            if (!scheme->d_converged.getValue()) unconverged++;
+        }
+        if (!whole) {
+            EXPECT_GT(unconverged, 10u);
+            return;
+        }
+        EXPECT_EQ(unconverged, 0u);
+        EXPECT_GT(barrier->smallestGap(), 0.0);
+        EXPECT_LT(barrier->smallestGap(), barrier->d_dhat.getValue());
+        // at rest, on both sides of the ridge, above the roof z = -|x| by the radius at least
+        const Points x = positions(rod);
+        EXPECT_LT(x.front()[0], -1.0);
+        EXPECT_GT(x.back()[0], 1.0);
+        for (const Vec3& p : x)
+            EXPECT_GT((p[2] + std::abs(p[0])) / std::sqrt(2.0), barrier->d_contactDistance.getValue());
+        for (const Vec3& v : read(rod, vecid::read_access::velocity)) EXPECT_LT(v.norm(), 0.1);
+        doTearDown();
+    }
 }
