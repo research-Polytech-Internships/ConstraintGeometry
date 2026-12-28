@@ -44,7 +44,7 @@ const std::string SWEPT = "from='@rod/geometry' dest='@surface/geometry'";
 
 /// A rod near the mesh of a surface over [-1.8, 1.8]^2, free side above
 std::string scene(const Height& height, const Points& rod, const std::string& detection, const std::string& more = "",
-                  double gravity = 0.0) {
+                  double gravity = 0.0, const std::string& onRod = "") {
     const int n = 12;
     const double size = 0.3;
     std::stringstream vertices, triangles, points, edges, text;
@@ -76,7 +76,7 @@ std::string scene(const Height& height, const Points& rod, const std::string& de
          << "<EdgeSetTopologyContainer name='topology' position='" << points.str() << "' edges='" << edges.str()
          << "'/><MechanicalObject name='state' template='Vec3d' position='" << points.str()
          << "'/><UniformMass totalMass='" << MASS
-         << "'/><EdgeGeometry name='geometry' mstate='@state' topology='@topology'/></Node>"
+         << "'/><EdgeGeometry name='geometry' mstate='@state' topology='@topology'/>" << onRod << "</Node>"
          << "<BarrierContactForceField name='barrier' input='@/detect.collisionOutput' handler='@surface/normals' "
          << "contactDistance='" << RADIUS << "' dhat='" << DHAT << "' kappa='" << KAPPA << "' floor='" << FLOOR
          << "' mechanicalStates='@rod/state @surface/state' " << more << "/></Node></Node>";
@@ -332,14 +332,18 @@ TEST_F(BarrierWholeEdgesTest, TurningAnAlmostParallelRodHasAPositiveStiffness) {
 TEST_F(BarrierWholeEdgesTest, AnEdgeThatHasCrossedIsOnlyPushedBack) {
     const Points under = edgeAbove(0.0, 0.1, -0.02, 0.3), through = {Vec3(-0.5, 0.1, 0.3), Vec3(0.5, 0.1, -0.05)};
     load(scene(FLAT, under, WHOLE));
-    for (const Points& x : {under, through}) {
+    const Points mirrored = {through[1], through[0]};
+    for (const Points& x : {under, through, mirrored}) {
         const Points f = force(x);
         const auto& pairs = detect->d_output.getValue();
         EXPECT_TRUE(std::any_of(pairs.begin(), pairs.end(), [](const auto& pair) {
             return pair.second->getProximityType() == sofa::collisionalgorithm::ProximityType::Edge;
         }));
-        EXPECT_GT(f[1][2], 0.0);
+        EXPECT_GE(f[1][2], 0.0);
         EXPECT_GE(f[0][2], 0.0);
+        EXPECT_GT(f[0][2] + f[1][2], 0.0);
+        // the nodes that are through, and nothing else
+        EXPECT_EQ(barrier->d_numActive.getValue(), int(x[0][2] < 0.0) + int(x[1][2] < 0.0));
         EXPECT_LT(barrier->smallestGap(), 0.0);
     }
 }
@@ -433,4 +437,137 @@ TEST_F(BarrierWholeEdgesTest, TheRopeOfTheExampleRestsOnTheRidge) {
         for (const Vec3& v : read(rod, vecid::read_access::velocity)) EXPECT_LT(v.norm(), 0.1);
         doTearDown();
     }
+}
+
+// The balance of the forces and of the moments does not see a force that only stretches an edge.
+TEST_F(BarrierWholeEdgesTest, TheForceOnTheSurfaceIsMinusTheGradientOfTheEnergy) {
+    // along the ridge, almost parallel to it, then in any direction above bumps
+    for (int k = 0; k < 8; k++) {
+        const bool ridge = k % 2 == 0;
+        load(scene(ridge ? RIDGE : BUMPS, edgeAbove(0, 0, 1, 0), WHOLE));
+        const double angle = ridge ? 0.5 * M_PI + 0.02 + 0.01 * k : 1.1 * k;
+        const Points x =
+            atGap(edgeAbove(ridge ? 0.02 : 0.2 * std::sin(1.7 * k), 0.3 * std::cos(2.9 * k), 0.4, angle), 0.01);
+        force(x);
+        const Points g = read(surface, vecid::read_access::force);
+        double size = 0.0;
+        for (const Vec3& f : g) size = std::max(size, f.norm());
+        ASSERT_GT(size, 0.0);
+        const auto energyWith = [&](std::size_t i, unsigned c, double h) {
+            sofa::helper::getWriteAccessor(*surface->write(vecid::write_access::position))[i][c] += h;
+            const double e = energy(x);
+            sofa::helper::getWriteAccessor(*surface->write(vecid::write_access::position))[i][c] -= h;
+            return e;
+        };
+        for (std::size_t i = 0; i < g.size(); i++) {
+            if (g[i].norm() == 0.0) continue;
+            for (unsigned c = 0; c < 3; c++) {
+                const double h = 1.0e-7, gradient = (energyWith(i, c, h) - energyWith(i, c, -h)) / (2 * h);
+                EXPECT_NEAR(g[i][c], -gradient, 1e-4 * size) << "vertex " << i << ", edge " << k;
+            }
+        }
+    }
+}
+
+TEST_F(BarrierWholeEdgesTest, TheActivePairsAreCountedOnce) {
+    const Points x = {Vec3(-0.6, 0.15, RADIUS + 0.01), Vec3(0.4, 0.15, RADIUS + 0.01)};
+    load(scene(RIDGE, x, WHOLE));
+    force(x);
+    EXPECT_EQ(barrier->d_numActive.getValue(), 1);
+    // almost parallel to the ridge, the factor adds terms, not contacts
+    int active[2] = {0, 0};
+    for (const bool almost : {false, true}) {
+        const Points along = edgeAbove(0.0, 0.15, RADIUS + 0.01, 0.5 * M_PI + (almost ? 0.09 : 0.11), 0.1);
+        load(scene(RIDGE, along, WHOLE));
+        force(along);
+        active[almost] = barrier->d_numActive.getValue();
+    }
+    EXPECT_GT(active[0], 1);
+    EXPECT_EQ(active[0], active[1]);
+}
+
+// A pair with a curve comes from the closest point, without `wholeEdges`: parallel or not, it is held.
+TEST_F(BarrierWholeEdgesTest, AnEdgeAlongACurveIsHeldAsBefore) {
+    for (const double angle : {0.0, 0.05, 0.5}) {
+        const Points x = edgeAbove(0.0, 0.0, RADIUS + 0.01, angle);
+        std::string text = scene(FLAT, x, "projective='true'");
+        const auto replace = [&text](const std::string& from, const std::string& to) {
+            ASSERT_NE(text.find(from), std::string::npos) << from;
+            text.replace(text.find(from), from.size(), to);
+        };
+        const std::size_t begin = text.find("<Node name='surface'>"), end = text.find("<Node name='rod'>");
+        text.replace(begin, end - begin,
+                     "<Node name='surface'><EdgeSetTopologyContainer name='topology' position='-1 0 0  1 0 0' "
+                     "edges='0 1'/><MechanicalObject name='state' template='Vec3d' position='-1 0 0  1 0 0'/>"
+                     "<EdgeGeometry name='geometry' mstate='@state' topology='@topology'/>"
+                     "<EdgeNormalHandler name='normals' geometry='@geometry'/><FixedProjectiveConstraint "
+                     "fixAll='true'/></Node>");
+        load(text);
+        const Points f = force(x);
+        const Vec3 total = f[0] + f[1];
+        EXPECT_NEAR(total.norm(), normalForce(0.01), 1e-3 * normalForce(0.01)) << angle;
+    }
+}
+
+// The samples and the edges of the surface hold the same edge of the rod in different directions: each contact keeps
+// its own tangent plane.
+TEST_F(BarrierWholeEdgesTest, TheFrictionOfASampleIsNotThatOfTheRidge) {
+    const double mu = 0.5;
+    const Points x = {Vec3(-0.55, 0.15, RADIUS + 0.01), Vec3(0.45, 0.15, RADIUS + 0.01)};
+    const std::string detection = "allPairs='true' wholeEdges='true' samples='1'";
+    for (const bool lag : {true, false}) {
+        SCOPED_TRACE(lag ? "lagged" : "current normal force");
+        load(scene(RIDGE, x, detection,
+                   std::string("friction='0.5' frictionEps='1e-3' frictionLag='") + (lag ? "true'" : "false'")));
+        force(x);
+        Points moved = x;
+        for (Vec3& p : moved) p[0] += 0.03;
+        force(moved);
+        // the closest point of the sample, at x = -0.05 then -0.02, is on the ridge, beside it
+        const Vec3 tangent = Vec3(RADIUS + 0.01, 0, 0.05).normalized();
+        const double sample = normalForce(std::hypot(RADIUS + 0.01, lag ? 0.05 : 0.02) - RADIUS);
+        const Vec3 expected = Vec3(1, 0, 0) * (-mu * normalForce(0.01)) + tangent * (-mu * sample);
+        ASSERT_GT(sample, 0.0);
+        EXPECT_NEAR((barrier->d_frictionForce.getValue() - expected).norm(), 0.0, 1e-6 * expected.norm())
+            << barrier->d_frictionForce.getValue() << " instead of " << expected;
+    }
+}
+
+// Beside the border of an open surface there is no other side: going down past the plane of the surface is not
+// crossing.
+TEST_F(BarrierWholeEdgesTest, ANodeBelowThePlaneBeyondTheBorderHasNotCrossed) {
+    load(scene(FLAT, edgeAbove(0, 0, 1, 0), WHOLE));
+    for (const double y : {0.1, 0.3})  // the closest point is inside an edge of the border, then at one of its ends
+        for (const double angle : {0.0, -0.5, -1.0, -1.4}) {
+            // the rod turns around the border and stays at the same distance from it; its end goes below the plane
+            const Vec3 border(1.8, y, 0), along(std::cos(angle), 0, std::sin(angle)), up(-along[2], 0, along[0]);
+            const Points x = {border + up * (RADIUS + 0.01) - along * 0.02,
+                              border + up * (RADIUS + 0.01) + along * 0.08};
+            const Points f = force(x);
+            EXPECT_NEAR(barrier->smallestGap(), 0.01, 1e-9) << angle;
+            EXPECT_LT((f[0] + f[1]).norm(), 10 * normalForce(0.01)) << angle;
+            EXPECT_GT(dot(f[0] + f[1], up), normalForce(0.01)) << angle;
+        }
+    // under the surface itself, it has
+    force({Vec3(1.0, 0.1, -0.05), Vec3(1.7, 0.1, -0.05)});
+    EXPECT_LT(barrier->smallestGap(), 0.0);
+}
+
+TEST_F(BarrierWholeEdgesTest, ARopeHangsOverTheBorder) {
+    Points x;
+    std::stringstream springs;
+    springs << "<FixedProjectiveConstraint indices='0'/><SpringForceField spring='";
+    for (int i = 0; i < 6; i++) {
+        x.push_back(Vec3(1.15 + 0.25 * i, 0.1, 0.2));
+        if (i > 0) springs << i - 1 << " " << i << " 1e4 0 0.25  ";
+    }
+    springs << "'/>";
+    load(scene(FLAT, x, WHOLE, SWEPT, -9810.0, springs.str()));
+    for (unsigned i = 0; i < 150; i++) {
+        sofa::simulation::node::animate(root.get(), root->getDt());
+        ASSERT_TRUE(scheme->d_converged.getValue()) << "step " << i;
+    }
+    const Points end = positions(rod);
+    EXPECT_LT(end.back()[2], -0.2);
+    EXPECT_GT(barrier->smallestGap(), 0.0);
 }

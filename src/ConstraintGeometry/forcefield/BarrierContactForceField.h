@@ -1,17 +1,21 @@
 #pragma once
 
 #include <CollisionAlgorithm/BaseGeometry.h>
+#include <CollisionAlgorithm/elements/PointElement.h>
 #include <CollisionAlgorithm/elements/TriangleElement.h>
 #include <CollisionAlgorithm/operations/TimeOfImpact.h>
 #include <CollisionAlgorithm/proximity/EdgeProximity.h>
+#include <CollisionAlgorithm/proximity/TriangleProximity.h>
 #include <ConstraintGeometry/forcefield/BaseBarrierForceField.h>
 #include <ConstraintGeometry/forcefield/ClosestFeatures.h>
 #include <ConstraintGeometry/forcefield/ParallelEdges.h>
 
 #include <algorithm>
+#include <array>
 #include <limits>
 #include <memory>
 #include <set>
+#include <utility>
 #include <vector>
 
 namespace sofa::constraintgeometry {
@@ -46,9 +50,10 @@ namespace sofa::constraintgeometry {
  * - The detection must run again at every iteration (`updateDetection` of the scheme, the default), else the pairs near
  *   which a fast body stops are not known and Newton does not converge.  If the surface moves, its broad phase must
  *   follow it (`isStatic` false).
- * - A point that passes under the border of an open surface counts as crossed: its gap jumps from positive to negative,
- *   so IncrementalPotentialIntegrationScheme refuses the step, and everything it integrates stops.  A smaller
- *   `distance` of the detection, still larger than contactDistance + dhat, ignores such pairs.
+ * - Beside the border of an open surface, there is no other side: a point whose closest point is on the border is held
+ *   at its distance to it, even below the plane of the surface.  From there, it cannot come under the surface: it would
+ *   count as crossed, and the step is refused.  The continuous collision detection does not limit what comes from
+ *   behind: only the pairs do.
  * - With one pair per point (the default of ClosestProximityAlgorithm), a point in a concave corner, or in a hollow of
  *   a mesh, sees one face at a time: the force jumps from one to the other and the Newton iterations do not converge.
  *   Set `allPairs` in the detection: the barriers of the triangles near a point are then added up without counting
@@ -145,11 +150,11 @@ public:
         if (!ready()) return largest;
         const core::VecCoordId x = positions(m_xId);
         const auto& pairs = d_input.getValue();
-        const bool swept = l_from != NULL && l_dest != NULL;
+        const bool swept = l_from != NULL && l_dest != NULL, triangles = onTriangles();
         bool crossed = false;
         for (std::size_t i = 0; i < pairs.size(); i++) {
             Gap g;
-            if (isEdgePair(pairs[i].first, pairs[i].second)) {
+            if (triangles && isEdgePair(pairs[i].first, pairs[i].second)) {
                 if (swept || !distance(pairs[i].first, pairs[i].second, x, g)) continue;
             } else if (i > 0 && pairs[i].first != nullptr && pairs[i].first == pairs[i - 1].first) {
                 // another triangle near the same sample, on the same side as its closest point (see forEachSample): the
@@ -188,10 +193,51 @@ protected:
 
     typedef collisionalgorithm::EdgeProximity EdgeProximity;
 
+    /// The closest point of a curve is on an edge too, but it is an ordinary pair: only the edges of a surface made of
+    /// triangles come from `wholeEdges`
+    bool onTriangles() const {
+        const auto* geometry = l_handler->getGeometry();
+        if (geometry == nullptr) return false;
+        const auto element = geometry->begin();
+        return !element->end() &&
+               std::dynamic_pointer_cast<collisionalgorithm::TriangleElement>(element->element()) != nullptr;
+    }
+
     static bool isEdgePair(const BaseProximity::SPtr& first, const BaseProximity::SPtr& second) {
         return first != nullptr && second != nullptr &&
                first->getProximityType() == collisionalgorithm::ProximityType::Edge &&
                second->getProximityType() == collisionalgorithm::ProximityType::Edge;
+    }
+
+    /// The point is on an edge that a single triangle holds
+    static bool isOnBorder(const BaseProximity::SPtr& p) {
+        const auto proximity = std::dynamic_pointer_cast<collisionalgorithm::TriangleProximity>(p);
+        if (proximity == nullptr) return false;
+        const std::array<double, 3> f = {proximity->f0(), proximity->f1(), proximity->f2()};
+        const auto& points = proximity->element()->pointElements();
+        std::vector<collisionalgorithm::PointElement::SPtr> ends;
+        for (unsigned i = 0; i < 3; i++)
+            if (f[i] > 1.0e-12) ends.push_back(points[i]);
+        if (ends.empty() || ends.size() > 2) return false;
+
+        // the vertices of the triangles around the first one, with the number of these triangles that hold them
+        std::vector<std::pair<const BaseProximity*, unsigned>> neighbours;
+        const BaseProximity* center = ends[0]->getP0().get();
+        const auto& triangles = ends[0]->triangleAround();
+        for (auto it = triangles.cbegin(); it != triangles.cend(); it++) {
+            if (*it == nullptr) continue;
+            for (unsigned i = 0; i < 3; i++) {
+                const BaseProximity* vertex = (*it)->pointElements()[i]->getP0().get();
+                if (vertex == center || (ends.size() == 2 && vertex != ends[1]->getP0().get())) continue;
+                const auto known = std::find_if(neighbours.begin(), neighbours.end(),
+                                                [vertex](const auto& n) { return n.first == vertex; });
+                if (known == neighbours.end())
+                    neighbours.emplace_back(vertex, 1);
+                else
+                    known->second++;
+            }
+        }
+        return std::any_of(neighbours.begin(), neighbours.end(), [](const auto& n) { return n.second == 1; });
     }
 
     static type::Vec3 direction(const BaseProximity::SPtr& onEdge, core::VecCoordId x) {
@@ -237,11 +283,12 @@ protected:
         const auto& pairs = d_input.getValue();
         std::vector<Gap> gaps;
         std::vector<BaseProximity::SPtr> closest;
+        const bool triangles = onTriangles();
         std::vector<std::size_t> edgePairs;
         std::set<const BaseProximity*> behind;  // the nodes at the ends of the edges that have crossed
         for (std::size_t begin = 0, end; begin < pairs.size(); begin = end) {
             const BaseProximity::SPtr first = pairs[begin].first;
-            if (isEdgePair(first, pairs[begin].second)) {
+            if (triangles && isEdgePair(first, pairs[begin].second)) {
                 edgePairs.push_back(begin);
                 end = begin + 1;
                 continue;
@@ -343,6 +390,7 @@ protected:
         // a point beside a face, in its plane, has not crossed: the tolerance is for the round-off.  One on the surface
         // itself has: only the normal says where to go
         crossed = !(distance > std::numeric_limits<double>::epsilon()) || !(dot(delta, n) > -1.0e-9 * distance);
+        if (crossed && distance > std::numeric_limits<double>::epsilon() && isOnBorder(second)) crossed = false;
         if (!crossed) n = delta / distance;
         s = dot(delta, n) - d_contactDistance.getValue();
         return true;

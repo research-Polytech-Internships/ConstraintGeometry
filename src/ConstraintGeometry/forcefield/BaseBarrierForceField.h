@@ -21,6 +21,7 @@
 #include <array>
 #include <limits>
 #include <map>
+#include <tuple>
 #include <unordered_map>
 #include <utility>
 #include <vector>
@@ -346,24 +347,30 @@ protected:
         }
     }
 
-    /// Among the pairs of the beginning of the step on the same element, the one whose first proximity is the nearest,
-    /// then, among those of the same sample, the one whose second proximity is (the number of anchors if there is none)
+    /// Among the pairs of the beginning of the step on the same element and of the same kind (with a triangle, or with
+    /// an edge), the one whose first proximity is the nearest, then, among those of the same sample, the one whose
+    /// second proximity is (the number of anchors if there is none).  Between two edges, the pair with the same edge of
+    /// the surface goes first: its points slide.
     std::size_t findAnchor(const BaseProximity::SPtr& first, const BaseProximity::SPtr& second,
                            core::VecCoordId x) const {
         std::size_t best = m_anchors.size();
-        if (first == nullptr) return best;
+        if (first == nullptr || second == nullptr) return best;
         const auto found = m_anchorsOf.find(collisionalgorithm::ProximityKey::make(first));
         if (found == m_anchorsOf.end()) return best;
-        if (found->second.size() == 1) return found->second.front();
+        const collisionalgorithm::ProximityType kind = second->getProximityType();
+        const auto edge = kind == collisionalgorithm::ProximityType::Edge
+                              ? collisionalgorithm::ProximityKey::make(second)
+                              : collisionalgorithm::ProximityKey();
         const type::Vec3 p = first->getPosition(x), q = second->getPosition(x);
-        double nearest = std::numeric_limits<double>::max(), nearestSecond = nearest;
+        std::tuple<bool, double, double> nearest;
         for (const std::size_t i : found->second) {
-            const double d = (m_anchors[i].first->getPosition(x) - p).norm2();
-            if (d > nearest) continue;
-            const double e = (m_anchors[i].second->getPosition(x) - q).norm2();
-            if (d == nearest && e >= nearestSecond) continue;
-            nearest = d;
-            nearestSecond = e;
+            const Anchor& anchor = m_anchors[i];
+            if (anchor.second->getProximityType() != kind) continue;
+            const std::tuple<bool, double, double> far = {
+                edge.valid() && !(edge == collisionalgorithm::ProximityKey::make(anchor.second)),
+                (anchor.first->getPosition(x) - p).norm2(), (anchor.second->getPosition(x) - q).norm2()};
+            if (best < m_anchors.size() && !(far < nearest)) continue;
+            nearest = far;
             best = i;
         }
         return best;

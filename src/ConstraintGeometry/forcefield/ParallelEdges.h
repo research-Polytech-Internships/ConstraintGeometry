@@ -16,8 +16,9 @@ struct ParallelEdgesFactor {
 /*!
  * The points where two edges are the closest jump from one end to the other when the edges become parallel: a function
  * of their distance has a gradient that jumps too.  IPC multiplies it by this factor, which is 0 for parallel edges and
- * 1 beyond a small angle, with a continuous derivative.  Nothing is lost there: the ends of parallel edges, held as
- * points, are as close as any other of their points.
+ * 1 beyond a small angle, with a continuous derivative.  The ends of the rod are then what holds it (they are samples),
+ * and a vertex of the surface is held by the other edges that meet there: only a point of the surface so thin that all
+ * its edges are almost parallel to the rod is not.
  *
  * `u` and `v` are the vectors from one end of each edge to the other.  The factor is m(f / threshold), with f the
  * square of the sine of their angle and m(x) = x (2 - x) for x < 1, 1 above.
