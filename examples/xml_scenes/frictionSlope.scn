@@ -7,15 +7,15 @@
      The friction is smoothed: the block that stays creeps by less than frictionEps per step.  The other one reaches the end
      of the slope after about 3 s. -->
 <Node name="root" gravity="0 0 -9810" dt="0.005">
-    <RequiredPlugin name="CollisionAlgorithm"/>
-    <RequiredPlugin name="ConstraintGeometry"/>
-    <RequiredPlugin name="Sofa.Component.Constraint.Projective"/>
-    <RequiredPlugin name="Sofa.Component.LinearSolver.Iterative"/>
-    <RequiredPlugin name="Sofa.Component.Mapping.NonLinear"/>
-    <RequiredPlugin name="Sofa.Component.Mass"/>
-    <RequiredPlugin name="Sofa.Component.StateContainer"/>
-    <RequiredPlugin name="Sofa.Component.Topology.Container.Dynamic"/>
-    <RequiredPlugin name="Sofa.Component.Visual"/>
+    <RequiredPlugin pluginName="CollisionAlgorithm"/>
+    <RequiredPlugin pluginName="ConstraintGeometry"/>
+    <RequiredPlugin pluginName="Sofa.Component.Constraint.Projective"/>
+    <RequiredPlugin pluginName="Sofa.Component.LinearSolver.Iterative"/>
+    <RequiredPlugin pluginName="Sofa.Component.Mapping.NonLinear"/>
+    <RequiredPlugin pluginName="Sofa.Component.Mass"/>
+    <RequiredPlugin pluginName="Sofa.Component.StateContainer"/>
+    <RequiredPlugin pluginName="Sofa.Component.Topology.Container.Dynamic"/>
+    <RequiredPlugin pluginName="Sofa.Component.Visual"/>
 
     <VisualStyle displayFlags="showBehaviorModels showCollisionModels"/>
     <DefaultAnimationLoop/>
@@ -43,8 +43,9 @@
             <MechanicalObject name="state" template="Rigid3d" position="0.2414953 -8 0.4829907  0 0.2297529 0 0.9732490"/>
             <UniformMass vertexMass="4 1  2 0 0  0 2 0  0 0 2"/>
             <Node name="feet">
-                <MechanicalObject name="state" template="Vec3d" showObject="true" showObjectScale="10"
+                <MechanicalObject name="state" template="Vec3d"
                                   position="-3 -3 0  3 -3 0  -3 3 0  3 3 0"/>
+                <VisualPointCloud position="@state.position" pointSize="10"/>
                 <PointGeometry name="geometry" mstate="@state"/>
                 <RigidMapping/>
             </Node>
@@ -54,8 +55,9 @@
             <MechanicalObject name="state" template="Rigid3d" position="0.2414953 8 0.4829907  0 0.2297529 0 0.9732490"/>
             <UniformMass vertexMass="4 1  2 0 0  0 2 0  0 0 2"/>
             <Node name="feet">
-                <MechanicalObject name="state" template="Vec3d" showObject="true" showObjectScale="10"
+                <MechanicalObject name="state" template="Vec3d"
                                   position="-3 -3 0  3 -3 0  -3 3 0  3 3 0"/>
+                <VisualPointCloud position="@state.position" pointSize="10"/>
                 <PointGeometry name="geometry" mstate="@state"/>
                 <RigidMapping/>
             </Node>

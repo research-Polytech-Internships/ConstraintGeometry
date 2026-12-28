@@ -9,15 +9,15 @@
        scheme.smallestFilter                 part of the step that the ridge allows: near 0 when the rope is stuck
        barrier.minGap                        smallest gap between the rope and the roof -->
 <Node name="root" gravity="0 0 -9810" dt="0.005">
-    <RequiredPlugin name="CollisionAlgorithm"/>
-    <RequiredPlugin name="ConstraintGeometry"/>
-    <RequiredPlugin name="Sofa.Component.Constraint.Projective"/>
-    <RequiredPlugin name="Sofa.Component.LinearSolver.Iterative"/>
-    <RequiredPlugin name="Sofa.Component.Mass"/>
-    <RequiredPlugin name="Sofa.Component.SolidMechanics.Spring"/>
-    <RequiredPlugin name="Sofa.Component.StateContainer"/>
-    <RequiredPlugin name="Sofa.Component.Topology.Container.Dynamic"/>
-    <RequiredPlugin name="Sofa.Component.Visual"/>
+    <RequiredPlugin pluginName="CollisionAlgorithm"/>
+    <RequiredPlugin pluginName="ConstraintGeometry"/>
+    <RequiredPlugin pluginName="Sofa.Component.Constraint.Projective"/>
+    <RequiredPlugin pluginName="Sofa.Component.LinearSolver.Iterative"/>
+    <RequiredPlugin pluginName="Sofa.Component.Mass"/>
+    <RequiredPlugin pluginName="Sofa.Component.SolidMechanics.Spring"/>
+    <RequiredPlugin pluginName="Sofa.Component.StateContainer"/>
+    <RequiredPlugin pluginName="Sofa.Component.Topology.Container.Dynamic"/>
+    <RequiredPlugin pluginName="Sofa.Component.Visual"/>
 
     <VisualStyle displayFlags="showBehaviorModels showCollisionModels"/>
     <DefaultAnimationLoop/>
@@ -45,8 +45,8 @@
 
         <Node name="rope">
             <EdgeSetTopologyContainer name="topology" position="-2.7 0.1 0.8  -1.7 0.1 0.8  -0.7 0.1 0.8  0.3 0.1 0.8  1.3 0.1 0.8  2.3 0.1 0.8" edges="0 1  1 2  2 3  3 4  4 5"/>
-            <MechanicalObject name="state" template="Vec3d" position="@topology.position" showObject="true"
-                              showObjectScale="8"/>
+            <MechanicalObject name="state" template="Vec3d" position="@topology.position"/>
+            <VisualPointCloud position="@state.position" pointSize="8"/>
             <UniformMass totalMass="3"/>
             <!-- first node, second node, stiffness, damping, length at rest -->
             <SpringForceField name="springs" spring="0 1 1e6 0 1 1 2 1e6 0 1 2 3 1e6 0 1 3 4 1e6 0 1 4 5 1e6 0 1"/>

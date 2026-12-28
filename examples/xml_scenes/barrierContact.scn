@@ -5,15 +5,15 @@
        barrier.numActive  number of beads that the barrier holds
      The barrier acts below dhat.  Raise kappa when the gaps at rest are too small, lower it when Newton is slow. -->
 <Node name="root" gravity="0 0 -9810" dt="0.005">
-    <RequiredPlugin name="CollisionAlgorithm"/>
-    <RequiredPlugin name="ConstraintGeometry"/>
-    <RequiredPlugin name="Sofa.Component.Constraint.Projective"/>
-    <RequiredPlugin name="Sofa.Component.LinearSolver.Iterative"/>
-    <RequiredPlugin name="Sofa.Component.Mass"/>
-    <RequiredPlugin name="Sofa.Component.SolidMechanics.Spring"/>
-    <RequiredPlugin name="Sofa.Component.StateContainer"/>
-    <RequiredPlugin name="Sofa.Component.Topology.Container.Dynamic"/>
-    <RequiredPlugin name="Sofa.Component.Visual"/>
+    <RequiredPlugin pluginName="CollisionAlgorithm"/>
+    <RequiredPlugin pluginName="ConstraintGeometry"/>
+    <RequiredPlugin pluginName="Sofa.Component.Constraint.Projective"/>
+    <RequiredPlugin pluginName="Sofa.Component.LinearSolver.Iterative"/>
+    <RequiredPlugin pluginName="Sofa.Component.Mass"/>
+    <RequiredPlugin pluginName="Sofa.Component.SolidMechanics.Spring"/>
+    <RequiredPlugin pluginName="Sofa.Component.StateContainer"/>
+    <RequiredPlugin pluginName="Sofa.Component.Topology.Container.Dynamic"/>
+    <RequiredPlugin pluginName="Sofa.Component.Visual"/>
 
     <VisualStyle displayFlags="showBehaviorModels showCollisionModels"/>
     <DefaultAnimationLoop/>
@@ -36,8 +36,9 @@
         </Node>
 
         <Node name="beads">
-            <MechanicalObject name="state" template="Vec3d" showObject="true" showObjectScale="10"
+            <MechanicalObject name="state" template="Vec3d"
                               position="0 0 2  5 0 3  10 0 4  15 0 5  20 0 6  25 0 7"/>
+            <VisualPointCloud position="@state.position" pointSize="10"/>
             <UniformMass totalMass="6"/>
             <SpringForceField spring="0 1 1e4 10 5.1  1 2 1e4 10 5.1  2 3 1e4 10 5.1  3 4 1e4 10 5.1  4 5 1e4 10 5.1"/>
             <PointGeometry name="geometry" mstate="@state"/>

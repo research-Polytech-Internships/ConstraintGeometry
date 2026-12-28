@@ -6,14 +6,14 @@
        scheme.smallestFilter  part of the last step that the filter allowed (1: not limited)
        barrier.minGap         smallest gap between a bead and the plate: it must stay positive -->
 <Node name="root" gravity="0 0 0" dt="0.01">
-    <RequiredPlugin name="CollisionAlgorithm"/>
-    <RequiredPlugin name="ConstraintGeometry"/>
-    <RequiredPlugin name="Sofa.Component.Constraint.Projective"/>
-    <RequiredPlugin name="Sofa.Component.LinearSolver.Iterative"/>
-    <RequiredPlugin name="Sofa.Component.Mass"/>
-    <RequiredPlugin name="Sofa.Component.StateContainer"/>
-    <RequiredPlugin name="Sofa.Component.Topology.Container.Dynamic"/>
-    <RequiredPlugin name="Sofa.Component.Visual"/>
+    <RequiredPlugin pluginName="CollisionAlgorithm"/>
+    <RequiredPlugin pluginName="ConstraintGeometry"/>
+    <RequiredPlugin pluginName="Sofa.Component.Constraint.Projective"/>
+    <RequiredPlugin pluginName="Sofa.Component.LinearSolver.Iterative"/>
+    <RequiredPlugin pluginName="Sofa.Component.Mass"/>
+    <RequiredPlugin pluginName="Sofa.Component.StateContainer"/>
+    <RequiredPlugin pluginName="Sofa.Component.Topology.Container.Dynamic"/>
+    <RequiredPlugin pluginName="Sofa.Component.Visual"/>
 
     <VisualStyle displayFlags="showBehaviorModels showCollisionModels"/>
     <DefaultAnimationLoop/>
@@ -37,9 +37,10 @@
         </Node>
 
         <Node name="beads">
-            <MechanicalObject name="state" template="Vec3d" showObject="true" showObjectScale="10"
+            <MechanicalObject name="state" template="Vec3d"
                               position="0 1 9  6 1 9  12 1 9  18 1 9  24 1 9  30 1 9"
                               velocity="0 0 -100  0 0 -400  0 0 -700  0 0 -1100  0 0 -1500  0 0 -2000"/>
+            <VisualPointCloud position="@state.position" pointSize="10"/>
             <UniformMass totalMass="6"/>
             <PointGeometry name="geometry" mstate="@state"/>
         </Node>
