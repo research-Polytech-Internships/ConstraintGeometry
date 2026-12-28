@@ -1,0 +1,384 @@
+#include <CollisionAlgorithm/algorithm/ClosestProximityAlgorithm.h>
+#include <ConstraintGeometry/forcefield/BarrierContactForceField.h>
+#include <ConstraintGeometry/solver/IncrementalPotentialIntegrationScheme.h>
+#include <gtest/gtest.h>
+#include <sofa/core/MechanicalParams.h>
+#include <sofa/simulation/Node.h>
+#include <sofa/simulation/common/SceneLoaderXML.h>
+#include <sofa/testing/BaseSimulationTest.h>
+
+#include <algorithm>
+#include <cmath>
+#include <functional>
+#include <sstream>
+#include <string>
+#include <vector>
+
+using namespace sofa::constraintgeometry;
+using sofa::simulation::Node;
+using sofa::simulation::SceneLoaderXML;
+using sofa::testing::BaseSimulationTest;
+using sofa::type::Vec3;
+
+// The barrier of a rod made of edges with `wholeEdges` in the detection: what sticks out between two samples is held.
+
+namespace {
+
+namespace vecid = sofa::core::vec_id;
+
+constexpr double RADIUS = 0.1, DHAT = 0.05, KAPPA = 1.0e4, FLOOR = 1.0e-3, MASS = 1.0e-3;
+
+double normalForce(double gap) {
+    return -KAPPA * clampedLogBarrier(gap, DHAT, FLOOR * DHAT).first;
+}
+
+typedef std::vector<Vec3> Points;
+typedef std::function<double(double, double)> Height;
+
+const Height FLAT = [](double, double) { return 0.0; };
+const Height RIDGE = [](double x, double) { return -0.6 * std::abs(x); };
+const Height BUMPS = [](double x, double y) { return 0.12 * std::sin(5 * x) * std::cos(4 * y); };
+
+const std::string WHOLE = "allPairs='true' wholeEdges='true' samples='0'", SAMPLED = "allPairs='true' samples='2'";
+const std::string SWEPT = "from='@rod/geometry' dest='@surface/geometry'";
+
+/// A rod near the mesh of a surface over [-1.8, 1.8]^2, free side above
+std::string scene(const Height& height, const Points& rod, const std::string& detection, const std::string& more = "",
+                  double gravity = 0.0) {
+    const int n = 12;
+    const double size = 0.3;
+    std::stringstream vertices, triangles, points, edges, text;
+    vertices.precision(17);
+    points.precision(17);
+    for (int i = 0; i <= n; i++)
+        for (int j = 0; j <= n; j++) {
+            const double x = size * (i - n / 2), y = size * (j - n / 2);
+            vertices << x << " " << y << " " << height(x, y) << "  ";
+        }
+    for (int i = 0; i < n; i++)
+        for (int j = 0; j < n; j++) {
+            const int a = i * (n + 1) + j, b = a + n + 1;
+            triangles << a << " " << b << " " << a + 1 << "  " << b << " " << b + 1 << " " << a + 1 << "  ";
+        }
+    for (std::size_t i = 0; i < rod.size(); i++) points << rod[i] << "  ";
+    for (std::size_t i = 1; i < rod.size(); i++) edges << i - 1 << " " << i << "  ";
+    text << "<Node name='root' gravity='0 0 " << gravity << "' dt='0.01'><DefaultAnimationLoop/><CollisionLoop/>"
+         << "<ClosestProximityAlgorithm name='detect' from='@dynamics/rod/geometry' "
+            "dest='@dynamics/surface/geometry' distance='0.25' "
+         << detection << "/><Node name='dynamics'>"
+         << "<IncrementalPotentialIntegrationScheme name='scheme' tolerance='1e-8' maxIterations='100' "
+            "rayleighMass='20'/><CGLinearSolver iterations='1000' tolerance='1e-14' threshold='1e-40'/>"
+         << "<Node name='surface'><TriangleSetTopologyContainer name='topology' position='" << vertices.str()
+         << "' triangles='" << triangles.str() << "'/><MechanicalObject name='state' template='Vec3d' position='"
+         << vertices.str() << "'/><TriangleGeometry name='geometry' mstate='@state' topology='@topology'/>"
+         << "<BVHBroadPhase/><GouraudTriangleNormalHandler name='normals' geometry='@geometry'/>"
+         << "<FixedProjectiveConstraint fixAll='true'/></Node><Node name='rod'>"
+         << "<EdgeSetTopologyContainer name='topology' position='" << points.str() << "' edges='" << edges.str()
+         << "'/><MechanicalObject name='state' template='Vec3d' position='" << points.str()
+         << "'/><UniformMass totalMass='" << MASS
+         << "'/><EdgeGeometry name='geometry' mstate='@state' topology='@topology'/></Node>"
+         << "<BarrierContactForceField name='barrier' input='@/detect.collisionOutput' handler='@surface/normals' "
+         << "contactDistance='" << RADIUS << "' dhat='" << DHAT << "' kappa='" << KAPPA << "' floor='" << FLOOR
+         << "' mechanicalStates='@rod/state @surface/state' " << more << "/></Node></Node>";
+    return text.str();
+}
+
+/// An edge at this height, turned by `angle` from the axis x, whose middle is above (x, y)
+Points edgeAbove(double x, double y, double z, double angle, double half = 0.5) {
+    const Vec3 middle(x, y, z), along(half * std::cos(angle), half * std::sin(angle), 0);
+    return {middle - along, middle + along};
+}
+
+}  // namespace
+
+class BarrierWholeEdgesTest : public BaseSimulationTest {
+public:
+    typedef sofa::core::behavior::MechanicalState<sofa::defaulttype::Vec3Types> State;
+
+    Node::SPtr root;
+    BarrierContactForceField* barrier = nullptr;
+    IncrementalPotentialIntegrationScheme* scheme = nullptr;
+    sofa::collisionalgorithm::ClosestProximityAlgorithm* detect = nullptr;
+    State* rod = nullptr;
+    State* surface = nullptr;
+    sofa::core::MechanicalParams mparams;
+
+    void doSetUp() override {
+        this->loadPlugins({"Sofa.Component.StateContainer", "Sofa.Component.Mass",
+                           "Sofa.Component.LinearSolver.Iterative", "Sofa.Component.Constraint.Projective",
+                           "Sofa.Component.Topology.Container.Dynamic", "CollisionAlgorithm", "ConstraintGeometry"});
+    }
+
+    void doTearDown() override {
+        if (root) sofa::simulation::node::unload(root);
+        root.reset();
+    }
+
+    void load(const std::string& text) {
+        doTearDown();
+        root = SceneLoaderXML::loadFromMemory("testscene", text.c_str());
+        ASSERT_NE(root, nullptr);
+        sofa::simulation::node::initRoot(root.get());
+        Node* node = root->getChild("dynamics");
+        barrier = dynamic_cast<BarrierContactForceField*>(node->getObject("barrier"));
+        scheme = dynamic_cast<IncrementalPotentialIntegrationScheme*>(node->getObject("scheme"));
+        rod = dynamic_cast<State*>(node->getChild("rod")->getObject("state"));
+        surface = dynamic_cast<State*>(node->getChild("surface")->getObject("state"));
+        detect = dynamic_cast<sofa::collisionalgorithm::ClosestProximityAlgorithm*>(root->getObject("detect"));
+        ASSERT_NE(barrier, nullptr);
+        ASSERT_NE(scheme, nullptr);
+        ASSERT_NE(rod, nullptr);
+        ASSERT_NE(surface, nullptr);
+        ASSERT_NE(detect, nullptr);
+    }
+
+    static Points read(State* state, sofa::core::ConstVecDerivId id) {
+        const auto values = sofa::helper::getReadAccessor(*state->read(id));
+        return Points(values.begin(), values.end());
+    }
+
+    Points positions(State* state) {
+        const auto values =
+            sofa::helper::getReadAccessor(*state->read(sofa::core::ConstVecCoordId(vecid::read_access::position)));
+        return Points(values.begin(), values.end());
+    }
+
+    /// Forces on the rod at these positions, detected again there, as the scheme does at every position it tries
+    Points force(const Points& x) {
+        std::copy(x.begin(), x.end(),
+                  sofa::helper::getWriteAccessor(*rod->write(vecid::write_access::position)).begin());
+        detect->doDetection();
+        for (State* state : {rod, surface}) {
+            state->vRealloc(nullptr, sofa::core::VecDerivId(vecid::write_access::force));
+            state->resetVec(nullptr, vecid::write_access::force);
+        }
+        barrier->addForce(&mparams, sofa::core::MultiVecDerivId(vecid::write_access::force),
+                          sofa::core::ConstMultiVecCoordId(vecid::read_access::position),
+                          sofa::core::ConstMultiVecDerivId(vecid::read_access::velocity));
+        return read(rod, vecid::read_access::force);
+    }
+
+    double energy(const Points& x) {
+        force(x);
+        return barrier->getPotentialEnergy(&mparams, sofa::core::ConstMultiVecCoordId(vecid::read_access::position));
+    }
+
+    void setDisplacement(const Points& dx) {
+        for (State* state : {rod, surface}) {
+            state->vRealloc(nullptr, sofa::core::VecDerivId(vecid::write_access::dx));
+            state->vRealloc(nullptr, sofa::core::VecDerivId(vecid::write_access::dforce));
+            state->resetVec(nullptr, vecid::write_access::dx);
+            state->resetVec(nullptr, vecid::write_access::dforce);
+        }
+        std::copy(dx.begin(), dx.end(), sofa::helper::getWriteAccessor(*rod->write(vecid::write_access::dx)).begin());
+    }
+
+    /// Stiffness at the last positions, times a displacement of the rod
+    Points stiffness(const Points& dx) {
+        setDisplacement(dx);
+        mparams.setKFactor(-1.0);
+        barrier->addDForce(&mparams, sofa::core::MultiVecDerivId(vecid::write_access::dforce),
+                           sofa::core::ConstMultiVecDerivId(vecid::read_access::dx),
+                           sofa::core::ConstMultiVecCoordId(vecid::read_access::position),
+                           sofa::core::ConstMultiVecDerivId(vecid::read_access::velocity));
+        return read(rod, vecid::read_access::dforce);
+    }
+
+    /// The rod moved up or down until it is at this gap of the surface
+    Points atGap(const Points& rod0, double gap) {
+        double low = -1.0, high = 1.0;
+        const auto moved = [&rod0](double z) {
+            Points x = rod0;
+            for (Vec3& p : x) p[2] += z;
+            return x;
+        };
+        for (unsigned i = 0; i < 50; i++) {
+            const double middle = 0.5 * (low + high);
+            force(moved(middle));
+            (barrier->smallestGap() < gap ? low : high) = middle;
+        }
+        return moved(high);
+    }
+};
+
+// The samples are at 0.3 and more from the ridge: they do not see it.
+TEST_F(BarrierWholeEdgesTest, ARidgeBetweenTheSamplesCarriesTheRod) {
+    const Points x = {Vec3(-0.6, 0.15, RADIUS + 0.01), Vec3(0.4, 0.15, RADIUS + 0.01)};
+    const double normal = normalForce(0.01);
+    load(scene(RIDGE, x, SAMPLED));
+    EXPECT_EQ(force(x)[0].norm() + force(x)[1].norm(), 0.0);
+    load(scene(RIDGE, x, WHOLE));
+    // the diagonals of the mesh, which end at the ridge farther along it, are out of range
+    const Points f = force(x);
+    EXPECT_NEAR(barrier->smallestGap(), 0.01, 1e-12);
+    EXPECT_NEAR((f[0] - Vec3(0, 0, 0.4 * normal)).norm(), 0.0, 1e-9 * normal);
+    EXPECT_NEAR((f[1] - Vec3(0, 0, 0.6 * normal)).norm(), 0.0, 1e-9 * normal);
+}
+
+TEST_F(BarrierWholeEdgesTest, ANodeOfTheRodIsHeld) {
+    const double z = RADIUS + 0.01;
+    const Points x = {Vec3(-0.5, 0.1, z + 0.3), Vec3(0.02, 0.1, z), Vec3(0.5, 0.1, z + 0.3)};
+    load(scene(FLAT, x, SAMPLED));
+    EXPECT_EQ(force(x)[1].norm(), 0.0);
+    load(scene(FLAT, x, WHOLE));
+    EXPECT_GE(force(x)[1][2], normalForce(0.01));
+    EXPECT_NEAR(barrier->smallestGap(), 0.01, 1e-12);
+}
+
+TEST_F(BarrierWholeEdgesTest, TheForceIsMinusTheGradientOfTheEnergy) {
+    unsigned parallel = 0;
+    for (const Height& height : {FLAT, RIDGE, BUMPS}) {
+        load(scene(height, edgeAbove(0, 0, 1, 0), WHOLE));
+        for (int k = 0; k < 60; k++) {
+            // one time in two, almost along a line of the mesh, where the barrier of two parallel edges vanishes
+            const double angle = k % 2 ? 0.5 * M_PI * (k % 3) + 0.05 * std::sin(2.3 * k) : 1.1 * k;
+            if (k % 2) parallel++;
+            Points x = edgeAbove(0.05 * std::sin(1.7 * k), 0.3 * std::cos(2.9 * k), 0.4, angle);
+            x[0][2] += 0.02 * std::sin(0.9 * k);
+            x = atGap(x, 0.01);
+            const Points f = force(x);
+            double error = 0.0, size = 0.0;
+            for (unsigned i = 0; i < 2; i++)
+                for (unsigned c = 0; c < 3; c++) {
+                    const double h = 1.0e-7;
+                    Points up = x, down = x;
+                    up[i][c] += h;
+                    down[i][c] -= h;
+                    error = std::max(error, std::abs(f[i][c] + (energy(up) - energy(down)) / (2 * h)));
+                    size = std::max(size, std::abs(f[i][c]));
+                }
+            EXPECT_GT(size, 0.0);
+            EXPECT_LT(error, 1e-4 * size) << x[0] << ", " << x[1];
+        }
+    }
+    EXPECT_GT(parallel, 50u);
+}
+
+// The energy does not change when both bodies move together: the forces on the surface are the opposite of the others.
+TEST_F(BarrierWholeEdgesTest, TheForcesOfTheTwoBodiesAreInBalance) {
+    load(scene(BUMPS, edgeAbove(0, 0, 1, 0), WHOLE));
+    for (int k = 0; k < 40; k++) {
+        const double angle = k % 2 ? 0.05 * std::sin(2.3 * k) : 1.1 * k;
+        const Points x = atGap(edgeAbove(0.2 * std::sin(1.7 * k), 0.3 * std::cos(2.9 * k), 0.4, angle), 0.01);
+        const Points f = force(x), g = read(surface, vecid::read_access::force), y = positions(surface);
+        Vec3 total, moment;
+        double size = 0.0;
+        for (std::size_t i = 0; i < f.size(); i++) {
+            total += f[i];
+            moment += cross(x[i], f[i]);
+            size += f[i].norm();
+        }
+        for (std::size_t i = 0; i < g.size(); i++) {
+            total += g[i];
+            moment += cross(y[i], g[i]);
+        }
+        EXPECT_GT(size, 0.0);
+        EXPECT_NEAR(total.norm(), 0.0, 1e-9 * size);
+        EXPECT_NEAR(moment.norm(), 0.0, 1e-9 * size);
+    }
+}
+
+// Two parallel edges are the closest all along: without care, the force jumps from one end to the other.
+TEST_F(BarrierWholeEdgesTest, TheForceDoesNotJumpWhenTheRodTurnsAcrossALineOfTheMesh) {
+    for (const Height& height : {FLAT, RIDGE}) {
+        load(scene(height, edgeAbove(0, 0, 1, 0), WHOLE));
+        Points before;
+        for (int k = 0; k <= 2000; k++) {
+            const Points f = force(edgeAbove(0.0, 0.07, RADIUS + 0.01, 0.5 * M_PI + 2.0e-4 * (k - 1000)));
+            if (k > 0) {
+                EXPECT_LT((f[0] - before[0]).norm(), 0.03 * (f[0].norm() + f[1].norm())) << k;
+                EXPECT_LT((f[1] - before[1]).norm(), 0.03 * (f[0].norm() + f[1].norm())) << k;
+            }
+            before = f;
+        }
+    }
+}
+
+TEST_F(BarrierWholeEdgesTest, TheStiffnessIsPositiveAndAcrossARidgeThatOfTheBarrier) {
+    const Points across = {Vec3(-0.6, 0.15, RADIUS + 0.01), Vec3(0.4, 0.15, RADIUS + 0.01)};
+    load(scene(RIDGE, across, WHOLE));
+    force(across);
+    const double second = KAPPA * clampedLogBarrier(0.01, DHAT, FLOOR * DHAT).second;
+    const Points k = stiffness({Vec3(0.3, 0.2, 1), Vec3(0.3, 0.2, 1)});
+    EXPECT_NEAR((k[0] + k[1] - Vec3(0, 0, second)).norm(), 0.0, 1e-9 * second);
+
+    load(scene(BUMPS, across, WHOLE));
+    for (int i = 0; i < 40; i++) {
+        force(
+            atGap(edgeAbove(0.2 * std::sin(1.7 * i), 0.3 * std::cos(2.9 * i), 0.4, i % 2 ? 0.01 * i : 1.1 * i), 0.01));
+        for (int j = 0; j < 40; j++) {
+            const Points dx = {Vec3(std::sin(1.0 * j), std::cos(2.3 * j), std::sin(0.7 * j + 1.0)),
+                               Vec3(std::cos(1.4 * j), std::sin(3.3 * j), std::cos(1.7 * j + 2.0))};
+            const Points kdx = stiffness(dx);
+            EXPECT_GE(dot(dx[0], kdx[0]) + dot(dx[1], kdx[1]), -1e-6 * second);
+        }
+    }
+}
+
+// The distance between two edges has no sign: an edge that is through the surface would be pushed on the wrong side.
+TEST_F(BarrierWholeEdgesTest, AnEdgeThatHasCrossedIsOnlyPushedBack) {
+    const Points under = edgeAbove(0.0, 0.1, -0.02, 0.3), through = {Vec3(-0.5, 0.1, 0.3), Vec3(0.5, 0.1, -0.05)};
+    load(scene(FLAT, under, WHOLE));
+    for (const Points& x : {under, through}) {
+        const Points f = force(x);
+        const auto& pairs = detect->d_output.getValue();
+        EXPECT_TRUE(std::any_of(pairs.begin(), pairs.end(), [](const auto& pair) {
+            return pair.second->getProximityType() == sofa::collisionalgorithm::ProximityType::Edge;
+        }));
+        EXPECT_GT(f[1][2], 0.0);
+        EXPECT_GE(f[0][2], 0.0);
+        EXPECT_LT(barrier->smallestGap(), 0.0);
+    }
+}
+
+TEST_F(BarrierWholeEdgesTest, TheStepIsLimitedByARidge) {
+    const Points x = {Vec3(-0.6, 0.15, RADIUS + 0.01), Vec3(0.4, 0.15, RADIUS + 0.01)};
+    const Points dx = {Vec3(0, 0, -1), Vec3(0, 0, -1)};
+    for (const std::string links : {std::string(), SWEPT}) {
+        load(scene(RIDGE, x, WHOLE, links));
+        force(x);
+        setDisplacement(dx);
+        const double alpha = barrier->largestStep(sofa::core::ConstMultiVecDerivId(vecid::read_access::dx), 0.1);
+        EXPECT_GT(alpha, 0.5 * 0.009);
+        EXPECT_LE(alpha, 0.0091);
+    }
+}
+
+// A rod that falls across the ridge.  Held by its samples only, it stops above the ridge, stuck: the swept test forbids
+// any step and nothing pushes it back.
+TEST_F(BarrierWholeEdgesTest, ARodSettlesAcrossARidge) {
+    const Points x = {Vec3(-0.5, 0.1, 0.3), Vec3(0.5, 0.1, 0.3)};
+    for (const bool whole : {false, true}) {
+        SCOPED_TRACE(whole ? "whole edges" : "samples");
+        load(scene(RIDGE, x, whole ? WHOLE : SAMPLED, SWEPT, -9810.0));
+        unsigned unconverged = 0;
+        for (unsigned i = 0; i < 100; i++) {
+            sofa::simulation::node::animate(root.get(), root->getDt());
+            if (!scheme->d_converged.getValue()) unconverged++;
+        }
+        if (!whole) {
+            EXPECT_GT(unconverged, 50u);
+            continue;
+        }
+        EXPECT_EQ(unconverged, 0u);
+        const Points f = force(positions(rod));
+        EXPECT_NEAR(f[0][2] + f[1][2], MASS * 9810.0, 1e-3 * MASS * 9810.0);
+        EXPECT_GT(barrier->smallestGap(), 0.0);
+    }
+}
+
+TEST_F(BarrierWholeEdgesTest, TheFrictionOnARidgeOpposesTheSlip) {
+    const double mu = 0.5, normal = normalForce(0.01);
+    const Points x = {Vec3(-0.6, 0.15, RADIUS + 0.01), Vec3(0.4, 0.15, RADIUS + 0.01)};
+    for (const bool lag : {true, false})
+        for (const Vec3& direction : {Vec3(1, 0, 0), Vec3(0, 1, 0)}) {
+            load(scene(RIDGE, x, WHOLE,
+                       std::string("friction='0.5' frictionEps='1e-3' frictionLag='") + (lag ? "true'" : "false'")));
+            force(x);
+            Points moved = x;
+            for (Vec3& p : moved) p += direction * 0.02;
+            const Points f = force(moved);
+            EXPECT_NEAR((f[0] + f[1] - Vec3(0, 0, normal) + direction * (mu * normal)).norm(), 0.0, 1e-6 * normal)
+                << direction << (lag ? " lagged" : "");
+        }
+}

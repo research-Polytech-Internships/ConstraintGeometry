@@ -3,11 +3,15 @@
 #include <CollisionAlgorithm/BaseGeometry.h>
 #include <CollisionAlgorithm/elements/TriangleElement.h>
 #include <CollisionAlgorithm/operations/TimeOfImpact.h>
+#include <CollisionAlgorithm/proximity/EdgeProximity.h>
 #include <ConstraintGeometry/forcefield/BaseBarrierForceField.h>
 #include <ConstraintGeometry/forcefield/ClosestFeatures.h>
+#include <ConstraintGeometry/forcefield/ParallelEdges.h>
 
 #include <algorithm>
 #include <limits>
+#include <memory>
+#include <set>
 #include <vector>
 
 namespace sofa::constraintgeometry {
@@ -52,9 +56,14 @@ namespace sofa::constraintgeometry {
  *   contactDistance + dhat.  Without the links `from` and `dest`, a body that comes from farther in one step is not
  *   seen, as with one pair.
  * - An edge (a segment of a rod) is held at its `samples` only, while the continuous collision detection sees all of
- * it. A ridge of the surface, sharper than their spacing, can come between two of them: the steps are then cut to
- * nothing and the body stops ("NOT converged", smallestFilter 0, though the gaps are positive).  dhat must be larger
- * than what can stick out between two samples; otherwise take more samples.
+ *   it.  A ridge of the surface, or a node of the rod, can stick out between two of them: the steps are then cut to
+ *   nothing and the body stops ("NOT converged", smallestFilter 0, though the gaps are positive).  Set `wholeEdges` in
+ *   the detection: the nodes are held too, and each edge is held by the edges of the surface.  An edge of the rod and
+ *   one of the surface at the distance d add kappa * m * b(d - contactDistance), where m is 1 but for almost parallel
+ *   edges (see parallelEdgesFactor).  As in IPC, every edge of the mesh counts, even between two faces in the same
+ *   plane: the finer the mesh, the stiffer the contact.  This distance has no sign: an edge that has a point on the
+ *   other side of the surface is held by its points only, and one that crosses it with its points out of reach is not
+ *   pushed back.  Give the links `from` and `dest`, which prevent it.
  *
  * See BaseBarrierForceField for the node, the states and the solvers.
  */
@@ -103,6 +112,7 @@ public:
         m_energy = 0.0;
         m_xId = xId;
         double minGap = std::numeric_limits<double>::max();
+        int active = 0;
         if (ready()) {
             const core::VecCoordId x = positions(xId);
             beginStep(x);
@@ -120,11 +130,13 @@ public:
                     for (unsigned i = 0; i < 3; i++)
                         for (unsigned j = 0; j < 3; j++) term.hessian[i][j] = curvature * g.n[i] * g.n[j];
                     addTerm(fId, *g.first, *g.second, g.n * (-kappa * b.first), std::move(term));  // b' < 0
+                    active++;
+                    if (g.edges) addTurningTerms(fId, x, g, stiffness() * b.value);
                 }
             });
         }
         d_minGap.setValue(minGap);
-        d_numActive.setValue(static_cast<int>(m_terms.size()));
+        d_numActive.setValue(active);
         if (ready()) addFriction(fId, positions(xId));
     }
 
@@ -137,7 +149,9 @@ public:
         bool crossed = false;
         for (std::size_t i = 0; i < pairs.size(); i++) {
             Gap g;
-            if (i > 0 && pairs[i].first != nullptr && pairs[i].first == pairs[i - 1].first) {
+            if (isEdgePair(pairs[i].first, pairs[i].second)) {
+                if (swept || !distance(pairs[i].first, pairs[i].second, x, g)) continue;
+            } else if (i > 0 && pairs[i].first != nullptr && pairs[i].first == pairs[i - 1].first) {
                 // another triangle near the same sample, on the same side as its closest point (see forEachSample): the
                 // search below covers it
                 if (swept || crossed || !distance(pairs[i].first, pairs[i].second, x, g)) continue;
@@ -169,7 +183,36 @@ protected:
         double s = 0.0;        ///< the gap
         double weight = 1.0;   ///< of its barrier in the energy (see closestFeatures)
         bool crossed = false;  ///< the sample is on the surface or on its other side
+        bool edges = false;    ///< between two edges (`wholeEdges` of the detection)
     };
+
+    typedef collisionalgorithm::EdgeProximity EdgeProximity;
+
+    static bool isEdgePair(const BaseProximity::SPtr& first, const BaseProximity::SPtr& second) {
+        return first != nullptr && second != nullptr &&
+               first->getProximityType() == collisionalgorithm::ProximityType::Edge &&
+               second->getProximityType() == collisionalgorithm::ProximityType::Edge;
+    }
+
+    static type::Vec3 direction(const BaseProximity::SPtr& onEdge, core::VecCoordId x) {
+        const auto edge = std::static_pointer_cast<EdgeProximity>(onEdge)->element();
+        return edge->getP1()->getPosition(x) - edge->getP0()->getPosition(x);
+    }
+
+    /// What the barrier of two almost parallel edges, of energy `energy` without its factor, adds when they turn
+    void addTurningTerms(core::MultiVecDerivId fId, core::VecCoordId x, const Gap& g, double energy) {
+        const ParallelEdgesFactor factor = parallelEdgesFactor(direction(g.first, x), direction(g.second, x));
+        if (factor.constant) return;
+        const auto add = [&](const BaseProximity::SPtr& onEdge, const type::Vec3& gradient,
+                             const type::Mat<3, 3, double>& second) {
+            const auto edge = std::static_pointer_cast<EdgeProximity>(onEdge)->element();
+            Term term;
+            term.hessian = second * energy;
+            addTerm(fId, *edge->getP1(), *edge->getP0(), gradient * -energy, std::move(term));
+        };
+        add(g.first, factor.du, factor.second_uu);
+        add(g.second, factor.dv, factor.second_vv);
+    }
 
     std::vector<Contact> contacts(core::VecCoordId x) const override {
         std::vector<Contact> result;
@@ -186,20 +229,32 @@ protected:
         return result;
     }
 
-    /// Calls `visit` with the gaps of each sample of the first body.  The pairs of a sample follow each other and share
-    /// their first proximity, the closest one first (`allPairs` of ClosestProximityAlgorithm); without `allPairs` there
-    /// is one.
+    /// Calls `visit` with the gaps of each sample of the first body, then with that of each pair of edges.  The pairs
+    /// of a sample follow each other and share their first proximity, the closest one first (`allPairs` of
+    /// ClosestProximityAlgorithm); without `allPairs` there is one.
     template <class Visitor>
     void forEachSample(core::VecCoordId x, const Visitor& visit) const {
         const auto& pairs = d_input.getValue();
         std::vector<Gap> gaps;
         std::vector<BaseProximity::SPtr> closest;
+        std::vector<std::size_t> edgePairs;
+        std::set<const BaseProximity*> behind;  // the nodes at the ends of the edges that have crossed
         for (std::size_t begin = 0, end; begin < pairs.size(); begin = end) {
             const BaseProximity::SPtr first = pairs[begin].first;
+            if (isEdgePair(first, pairs[begin].second)) {
+                edgePairs.push_back(begin);
+                end = begin + 1;
+                continue;
+            }
             for (end = begin + 1; end < pairs.size() && first != nullptr && pairs[end].first == first;) end++;
             gaps.clear();
             Gap g;
             if (!gap(first, pairs[begin].second, x, g)) continue;
+            if (g.crossed && first->getProximityType() == collisionalgorithm::ProximityType::Edge) {
+                const auto sample = std::static_pointer_cast<EdgeProximity>(first);
+                if (sample->f0() > 0.0) behind.insert(sample->element()->getP0().get());
+                if (sample->f1() > 0.0) behind.insert(sample->element()->getP1().get());
+            }
             if (end == begin + 1 || g.crossed || g.s >= d_dhat.getValue()) {
                 gaps.push_back(g);  // crossed: the closest point tells where to go back; far: no barrier
             } else {
@@ -217,6 +272,16 @@ protected:
                     gaps.push_back(g);
                 }
             }
+            visit(gaps);
+        }
+        for (const std::size_t i : edgePairs) {
+            const auto edge = std::static_pointer_cast<EdgeProximity>(pairs[i].first)->element();
+            if (behind.count(edge->getP0().get()) || behind.count(edge->getP1().get())) continue;
+            Gap g;
+            if (!distance(pairs[i].first, pairs[i].second, x, g)) continue;
+            g.edges = true;
+            g.weight = parallelEdgesFactor(direction(g.first, x), direction(g.second, x)).value;
+            gaps.assign(1, g);
             visit(gaps);
         }
     }
