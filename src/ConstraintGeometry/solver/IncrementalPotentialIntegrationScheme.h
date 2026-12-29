@@ -3,7 +3,9 @@
 #include <CollisionAlgorithm/CollisionPipeline.h>
 #include <ConstraintGeometry/config.h>
 #include <ConstraintGeometry/solver/BaseStepLimiter.h>
+#include <sofa/core/BaseMapping.h>
 #include <sofa/core/behavior/MultiVec.h>
+#include <sofa/helper/OptionsGroup.h>
 #include <sofa/simulation/DifferentialOperations.h>
 #include <sofa/simulation/MechanicalOperations.h>
 #include <sofa/simulation/VectorOperations.h>
@@ -13,6 +15,8 @@
 #include <cmath>
 #include <limits>
 #include <map>
+#include <string>
+#include <utility>
 #include <vector>
 
 namespace sofa::constraintgeometry {
@@ -54,7 +58,11 @@ namespace sofa::constraintgeometry {
  * solutions; what is left of the motion at the end of the step is reported and lost.
  *
  * The stiffness of a barrier is adapted by the barrier itself (`targetGap` of BaseBarrierForceField).  A matrix that
- * misses terms (the Cosserat mapping has no geometric stiffness) makes the convergence linear instead of quadratic.
+ * misses terms (a mapping without its geometric stiffness) makes the convergence linear instead of quadratic.  With
+ * this stiffness, a body in compression can make the matrix indefinite, and the Newton direction can climb instead of
+ * going down: `tangentFallback` solves such an iteration again without the geometric stiffness of the mappings.  An
+ * indefinite matrix whose direction still goes down is not detected.  The damping forces count in this stiffness, like
+ * the elastic ones; the inertia of a mass on a mapped state is left out.
  */
 class SOFA_CONSTRAINTGEOMETRY_API IncrementalPotentialIntegrationScheme
     : public simulation::integrationscheme::ImplicitIntegrationScheme {
@@ -78,6 +86,8 @@ public:
     Data<bool> d_prescribedMotion;
     Data<unsigned> d_frictionIterationsDone;
     Data<double> d_frictionChange;
+    Data<bool> d_tangentFallback;
+    Data<unsigned> d_fallbacks;
 
     IncrementalPotentialIntegrationScheme()
         : d_maxIterations(initData(&d_maxIterations, 50u, "maxIterations", "Largest number of Newton iterations")),
@@ -114,7 +124,12 @@ public:
               initData(&d_frictionIterationsDone, 1u, "frictionIterationsDone", "OUTPUT: solutions of the last step")),
           d_frictionChange(initData(&d_frictionChange, 0.0, "frictionChange",
                                     "OUTPUT: relative change of the frozen forces after the last solution (0 if "
-                                    "frictionIterations is 1)")) {
+                                    "frictionIterations is 1)")),
+          d_tangentFallback(initData(&d_tangentFallback, true, "tangentFallback",
+                                     "If the Newton direction climbs, solve the iteration again without the geometric "
+                                     "stiffness of the mappings that have one (their Data `geometricStiffness`)")),
+          d_fallbacks(initData(&d_fallbacks, 0u, "fallbacks",
+                               "OUTPUT: iterations of the last step solved again by `tangentFallback`")) {
     }
 
     void reset() override {
@@ -147,7 +162,7 @@ public:
         double stepGap = gap;
 
         bool converged = false;
-        unsigned iterations = 0, backtracks = 0, solutions = 1;
+        unsigned iterations = 0, backtracks = 0, solutions = 1, fallbacks = 0;
         double smallestFilter = 1.0, displacement = 0.0, frictionChange = 0.0;
 
         unsigned parts = 0;
@@ -161,10 +176,15 @@ public:
                 computeLHS(iterations == 0);
                 solveLinearEquation();
                 ++iterations;
+                double slope = dot(m_r0, m_systemUnknown);
+                if ((slope < 0.0 || std::isnan(slope)) && d_tangentFallback.getValue() &&
+                    solveWithoutGeometricStiffness()) {
+                    ++fallbacks;
+                    slope = dot(m_r0, m_systemUnknown);
+                }
 
                 displacement = infinityNorm(m_systemUnknown);
                 converged = displacement <= tolerance && m_motions.empty();
-                const double slope = dot(m_r0, m_systemUnknown);
 
                 double alpha = 1.0;
                 for (const BaseStepLimiter* limiter : m_limiters)
@@ -217,6 +237,7 @@ public:
         d_lastDisplacement.setValue(displacement);
         d_smallestFilter.setValue(smallestFilter);
         d_backtracks.setValue(backtracks);
+        d_fallbacks.setValue(fallbacks);
         d_smallestGap.setValue(stepGap);
         d_frictionIterationsDone.setValue(solutions);
         d_frictionChange.setValue(frictionChange);
@@ -244,6 +265,9 @@ public:
         m_mop->mparams.setV(m_vResult);
         m_mop->addMBKv(m_mappingGraph, m_r0, core::MatricesFactors::M(-d_rayleighMass.getValue()),
                        core::MatricesFactors::B(1.0), core::MatricesFactors::K(d_rayleighStiffness.getValue()));
+        // on a mapped state, m_r0 is now the damping force alone (Rayleigh mass and stiffness, damping force fields)
+        for (core::behavior::BaseMechanicalState* state : m_mappedStates)
+            state->vOp(&m_mop->mparams, core::VecId(m_dampingForce.getId(state)), core::ConstVecId(m_r0.getId(state)));
 
         // - M (v - v_n) / h
         m_vop->v_op(m_acceleration, m_vResult, m_velocityStart, -1.0);
@@ -259,6 +283,9 @@ public:
 
     void computeLHS(bool /*firstIteration*/ = false) override {
         const double h = m_dt;
+        // The geometric stiffness of a mapping is that of the forces of its output: those of the damping go through the
+        // same mapping, so they count too.  solveLinearEquation takes them out again.
+        addDampingToMappedForces(1.0);
         m_mop->mparams.setX(m_xResult);
         m_mop->mparams.setV(m_vResult);
         m_mop->setSystemMBKMatrix(
@@ -271,6 +298,7 @@ public:
         l_linearSolver->getLinearSystem()->setRHS(m_r0);
         l_linearSolver->solveSystem();
         l_linearSolver->getLinearSystem()->dispatchSystemSolution(m_systemUnknown);
+        addDampingToMappedForces(-1.0);
         simulation::common::DifferentialOperations::pushforwardTangent(m_mappingGraph, m_mop->mparams, m_systemUnknown);
     }
 
@@ -307,6 +335,7 @@ protected:
         VectorOperations::realloc(*m_vop, m_velocityStart, "ipcVelocityStart", this, true);
         VectorOperations::realloc(*m_vop, m_noVelocity, "ipcNoVelocity", this, true);
         VectorOperations::realloc(*m_vop, m_motion, "ipcMotion", this, true);
+        VectorOperations::realloc(*m_vop, m_dampingForce, "ipcDampingForce", this, true);
         VectorOperations::realloc(*m_vop, m_xStart, "ipcPositionStart", this, false, false);
 
         core::behavior::MultiVecDeriv(m_vop.get(), m_velocityStart).eq(vResult);
@@ -318,9 +347,18 @@ protected:
         this->getContext()->get<core::objectmodel::BaseObject>(&objects, core::objectmodel::BaseContext::SearchDown);
         m_limiters.clear();
         m_states.clear();
+        m_mappedStates.clear();
+        m_geometricStiffness.clear();
         for (core::objectmodel::BaseObject* object : objects) {
             if (auto* limiter = dynamic_cast<BaseStepLimiter*>(object)) m_limiters.push_back(limiter);
             if (auto* state = dynamic_cast<core::behavior::BaseMechanicalState*>(object)) m_states.push_back(state);
+            if (auto* mapping = dynamic_cast<core::BaseMapping*>(object)) {
+                auto* data = mapping->findData("geometricStiffness");
+                if (!data || !mapping->isMechanical()) continue;
+                m_geometricStiffness.push_back(data);
+                for (core::behavior::BaseMechanicalState* state : mapping->getMechTo())
+                    if (state) m_mappedStates.push_back(state);
+            }
         }
     }
 
@@ -462,6 +500,35 @@ protected:
         return alpha > 0.0 ? alpha : 1.0;  // nothing allowed to first order: the check of the gaps decides
     }
 
+    /// Adds the damping forces, times `factor`, to the forces of the states that a mapping with a geometric stiffness
+    /// moves
+    void addDampingToMappedForces(SReal factor) {
+        factor /= 1.0 + d_rayleighStiffness.getValue() / m_dt;  // the factor of the matrix is not theirs
+        for (core::behavior::BaseMechanicalState* state : m_mappedStates)
+            state->vOp(&m_mop->mparams, core::VecId(core::vec_id::write_access::force),
+                       core::ConstVecId(core::vec_id::read_access::force),
+                       core::ConstVecId(m_dampingForce.getId(state)), factor);
+    }
+
+    /// Solves the iteration again with a matrix that leaves out the geometric stiffness of the mappings.  Under
+    /// compression this stiffness is negative and can make the matrix indefinite: its solution then climbs.  The
+    /// residual does not change.  False: no mapping adds such a stiffness, nothing is done.
+    bool solveWithoutGeometricStiffness() {
+        std::vector<std::pair<core::objectmodel::BaseData*, std::string>> changed;
+        for (core::objectmodel::BaseData* data : m_geometricStiffness) {
+            const std::string value = data->getValueString();
+            // a flag, or the choice between None, Exact and Stabilized of the mappings of SOFA
+            const bool flag = dynamic_cast<Data<bool>*>(data), choice = dynamic_cast<Data<helper::OptionsGroup>*>(data);
+            const std::string off = flag ? "0" : "None";
+            if ((flag || choice) && value != off && data->read(off)) changed.emplace_back(data, value);
+        }
+        if (changed.empty()) return false;
+        computeLHS();
+        solveLinearEquation();
+        for (const auto& [data, value] : changed) data->read(value);
+        return true;
+    }
+
     void saveStart() {
         core::behavior::MultiVecCoord(m_vop.get(), m_xStart).eq(m_xResult);
         core::behavior::MultiVecDeriv(m_vop.get(), m_displacementStart).eq(m_displacement);
@@ -510,12 +577,14 @@ protected:
         return m_vop->finish();
     }
 
-    core::MultiVecDerivId m_displacement, m_displacementStart, m_velocityStart, m_noVelocity, m_motion;
+    core::MultiVecDerivId m_displacement, m_displacementStart, m_velocityStart, m_noVelocity, m_motion, m_dampingForce;
     core::MultiVecCoordId m_xStart;
     std::vector<BaseStepLimiter*> m_limiters;
     std::vector<core::behavior::BaseMechanicalState*> m_states;
     std::map<core::behavior::BaseMechanicalState*, std::vector<SReal>> m_stepEnd;
     std::vector<Motion> m_motions;
+    std::vector<core::behavior::BaseMechanicalState*> m_mappedStates;  ///< outputs of these mappings
+    std::vector<core::objectmodel::BaseData*> m_geometricStiffness;  ///< the Data `geometricStiffness` of the mappings
     bool m_crossedWarned = false;
 };
 

@@ -83,6 +83,8 @@ root.addObject("ConstraintUnilateral",
   the gaps of the barriers positive, line search. The filter is a
   continuous collision detection with `BarrierContactForceField` and its links only, an estimate to first order otherwise. The barrier and the scheme go in the same node, with a matrix-free linear solver when both bodies are
   mapped; the animation loop is `DefaultAnimationLoop`.
+  With mappings that have a `geometricStiffness` (off by default in `Frames2StrainCosseratMapping`: set it to `True` for a Cosserat rod),
+  `tangentFallback`, on by default, leaves it out of the iterations where the Newton direction climbs, which happens in compression.
 - **Positions imposed by writing them before the step** (a controller that drives a base): by default they are not in the velocity of the step
   (with stiffness-proportional Rayleigh damping this compresses the first element of a rod), not filtered, and the friction of the barrier does not
   see them on the bodies in contact.  `prescribedMotion = true` of the scheme takes them as a motion of the step, applied in parts if it would cross a
