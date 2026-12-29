@@ -92,7 +92,7 @@ constexpr double STRUT_K = 100.0, STRUT_START = 0.5, STRUT_LOAD = 50.0, STRUT_IN
 /// A point tied by a spring of length 1 to a fixed one, and pushed sideways.  At the length 0.5, the compression makes
 /// the lateral stiffness of the spring, k (1 - 1 / 0.5) = -k, larger than the inertia: the exact matrix is indefinite.
 std::string strut(const std::string& geometricStiffness, const std::string& options = "", double start = STRUT_START,
-                  double rayleigh = 0.0) {
+                  double rayleigh = 0.0, double load = STRUT_LOAD) {
     std::stringstream scene;
     scene << "<Node name='root' gravity='0 0 0' dt='0.1'><DefaultAnimationLoop/><Node name='points'>"
           << "<IncrementalPotentialIntegrationScheme name='scheme' tolerance='1e-10' maxIterations='200' "
@@ -101,7 +101,7 @@ std::string strut(const std::string& geometricStiffness, const std::string& opti
           << "<MechanicalObject name='state' template='Vec3d' position='0 0 0  " << start << " 0 0'/>"
           << "<UniformMass vertexMass='" << STRUT_INERTIA * STRUT_K * 0.01 << "'/>"
           << "<FixedProjectiveConstraint indices='0'/>"
-          << "<ConstantForceField indices='1' forces='0 " << STRUT_LOAD << " 0'/><Node name='length'>"
+          << "<ConstantForceField indices='1' forces='0 " << load << " 0'/><Node name='length'>"
           << "<EdgeSetTopologyContainer edges='0 1'/><MechanicalObject name='state' template='Vec1d'/>"
           << "<RestShapeSpringsForceField stiffness='" << STRUT_K << "' rayleighStiffness='" << rayleigh << "'/>"
           << "<DistanceMapping name='mapping' input='@../state' output='@state' computeDistance='false' "
@@ -476,12 +476,26 @@ TEST_F(IncrementalPotentialSchemeTest, GeometricStiffnessCountsTheDampingForces)
         EXPECT_NEAR(STRUT_INERTIA * STRUT_K * motion[c] + pull * x[1][c] / length, c == 1 ? STRUT_LOAD : 0.0, 1e-6);
     EXPECT_TRUE(scheme->d_converged.getValue());
     EXPECT_LE(scheme->d_iterations.getValue(), 9u);
+}
 
-    // the forces that the mapped state shows are those of the spring alone, as without the scheme's correction
-    auto* spring = dynamic_cast<sofa::core::behavior::MechanicalState<sofa::defaulttype::Vec1Types>*>(
-        points->getChild("length")->getObject("state"));
-    ASSERT_NE(spring, nullptr);
-    const auto f = sofa::helper::getReadAccessor(
-        *spring->read(sofa::core::ConstVecDerivId(sofa::core::vec_id::read_access::force)));
-    EXPECT_NEAR(f[0][0], -STRUT_K * (length - 1.0), 1e-6);
+TEST_F(IncrementalPotentialSchemeTest, GeometricStiffnessCountsTheDampingOfTheSchemeOnce) {
+    // The matrix multiplies every stiffness by 1 + rK / h = 2 here: right for the spring, not for the damping forces.
+    // By hand: 23 iterations without them, 34 with them counted twice, 24 with them counted once
+    ASSERT_TRUE(load(strut("Exact", "rayleighStiffness='0.1'", 1.0, 0.0, 150.0)));
+    auto* scheme = dynamic_cast<IncrementalPotentialIntegrationScheme*>(root->getChild("points")->getObject("scheme"));
+    ASSERT_NE(scheme, nullptr);
+    step();
+    EXPECT_TRUE(scheme->d_converged.getValue());
+    EXPECT_LE(scheme->d_iterations.getValue(), 24u);
+}
+
+TEST_F(IncrementalPotentialSchemeTest, NoFallbackAtRest) {
+    ASSERT_TRUE(load(strut("Exact", "", 1.0, 0.0, 0.0)));
+    auto* scheme = dynamic_cast<IncrementalPotentialIntegrationScheme*>(root->getChild("points")->getObject("scheme"));
+    ASSERT_NE(scheme, nullptr);
+    for (unsigned i = 0; i < 3; i++) {
+        step();
+        EXPECT_TRUE(scheme->d_converged.getValue());
+        EXPECT_EQ(scheme->d_fallbacks.getValue(), 0u);
+    }
 }

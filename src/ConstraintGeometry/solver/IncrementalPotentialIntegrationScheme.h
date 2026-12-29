@@ -59,9 +59,10 @@ namespace sofa::constraintgeometry {
  *
  * The stiffness of a barrier is adapted by the barrier itself (`targetGap` of BaseBarrierForceField).  A matrix that
  * misses terms (a mapping without its geometric stiffness) makes the convergence linear instead of quadratic.  With
- * this stiffness, a body in compression can make the matrix indefinite, and the Newton direction climbs instead of
- * going down: `tangentFallback` solves such an iteration again without the geometric stiffness of the mappings.  The
- * forces of the damping of the components count in this stiffness, like the elastic ones.
+ * this stiffness, a body in compression can make the matrix indefinite, and the Newton direction can climb instead of
+ * going down: `tangentFallback` solves such an iteration again without the geometric stiffness of the mappings.  An
+ * indefinite matrix whose direction still goes down is not detected.  The damping forces count in this stiffness, like
+ * the elastic ones; the inertia of a mass on a mapped state is left out.
  */
 class SOFA_CONSTRAINTGEOMETRY_API IncrementalPotentialIntegrationScheme
     : public simulation::integrationscheme::ImplicitIntegrationScheme {
@@ -176,7 +177,8 @@ public:
                 solveLinearEquation();
                 ++iterations;
                 double slope = dot(m_r0, m_systemUnknown);
-                if (!(slope > 0.0) && d_tangentFallback.getValue() && solveWithoutGeometricStiffness()) {
+                if ((slope < 0.0 || std::isnan(slope)) && d_tangentFallback.getValue() &&
+                    solveWithoutGeometricStiffness()) {
                     ++fallbacks;
                     slope = dot(m_r0, m_systemUnknown);
                 }
@@ -263,7 +265,7 @@ public:
         m_mop->mparams.setV(m_vResult);
         m_mop->addMBKv(m_mappingGraph, m_r0, core::MatricesFactors::M(-d_rayleighMass.getValue()),
                        core::MatricesFactors::B(1.0), core::MatricesFactors::K(d_rayleighStiffness.getValue()));
-        // on a mapped state, m_r0 is now the damping force alone: kept for the geometric stiffness of its mapping
+        // on a mapped state, m_r0 is now the damping force alone (Rayleigh mass and stiffness, damping force fields)
         for (core::behavior::BaseMechanicalState* state : m_mappedStates)
             state->vOp(&m_mop->mparams, core::VecId(m_dampingForce.getId(state)), core::ConstVecId(m_r0.getId(state)));
 
@@ -501,6 +503,7 @@ protected:
     /// Adds the damping forces, times `factor`, to the forces of the states that a mapping with a geometric stiffness
     /// moves
     void addDampingToMappedForces(SReal factor) {
+        factor /= 1.0 + d_rayleighStiffness.getValue() / m_dt;  // the factor of the matrix is not theirs
         for (core::behavior::BaseMechanicalState* state : m_mappedStates)
             state->vOp(&m_mop->mparams, core::VecId(core::vec_id::write_access::force),
                        core::ConstVecId(core::vec_id::read_access::force),
